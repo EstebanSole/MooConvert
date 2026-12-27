@@ -259,10 +259,10 @@ class Ventana(QWidget):
         centro = lambda w: fila(None, w, None)
         vacio = QWidget(); vacio.setLayout(columna(None, centro(self.coche), 34, centro(self.l_suelta), 10, centro(self.l_sub), 34, fila(None, self.b_carpeta, self.b_archivo, None, hueco=34), None, 20))
         # lista
-        self.l_cuantos, self.b_anadir = etiqueta('', tam=28, peso=300), boton('', self.menu_anadir, 'suave')
+        self.l_cuantos, self.b_elegir, self.b_anadir = etiqueta('', tam=28, peso=300), boton('', self.elige_coches, 'suave'), boton('', self.menu_anadir, 'suave')
         self.zona = QVBoxLayout(); self.zona.setContentsMargins(0, 0, 0, 0); self.zona.setSpacing(0)
         dentro = QWidget(); dentro.setLayout(columna(self.zona, None)); rollo = self.rollo(dentro)
-        coches = QWidget(); coches.setLayout(columna(fila(self.l_cuantos, None, self.b_anadir, margen=(48, 8, 48, 14)), rollo))
+        coches = QWidget(); coches.setLayout(columna(fila(self.l_cuantos, None, self.b_elegir, self.b_anadir, hueco=26, margen=(48, 8, 48, 14)), rollo))
         self.ajustes = QWidget(); self.caja_ajustes = QVBoxLayout(self.ajustes); self.caja_ajustes.setContentsMargins(0, 0, 0, 0)
         for w in (vacio, coches, self.ajustes):
             self.cuerpo.addWidget(w)
@@ -282,7 +282,7 @@ class Ventana(QWidget):
 
     def textos(self):
         self.b_idioma.setText(textos.IDIOMAS[textos._idioma]); self.l_suelta.setText(t('suelta')); self.l_sub.setText(t('suelta_sub'))
-        self.b_carpeta.setText(t('carpeta')); self.b_archivo.setText(t('archivo')); self.b_anadir.setText(t('anadir')); self.b_abrir.setText(t('abrir')); self.b_reintentar.setText(t('reintentar'))
+        self.b_carpeta.setText(t('carpeta')); self.b_archivo.setText(t('archivo')); self.b_anadir.setText(t('anadir')); self.b_elegir.setText(t('elegir')); self.b_abrir.setText(t('abrir')); self.b_reintentar.setText(t('reintentar'))
         for f in self.filas.values():
             f.pinta()
         if self.cuerpo.currentWidget() is self.ajustes:
@@ -307,13 +307,14 @@ class Ventana(QWidget):
         """El boton grande dice siempre cual es el paso siguiente."""
         n, g, en_ajustes = len(self.garaje.coches), self.garaje, self.cuerpo.currentWidget() is self.ajustes
         self.l_cuantos.setText(t('un_coche') if n == 1 else t('coches', n=n))
+        self.b_elegir.setVisible(n > nucleo.MAX_COCHES)
         self.b_ajustes.setText(t('volver' if en_ajustes else 'ajustes'))
         self.paso = None if not n else self.convierte if not g.montado else None if g.puesto else self.pon
         self.b_fuerte.setText(t('convirtiendo') if self.ocupado == 'convierte' else t('poner') if g.montado else t('convertir'))
         self.b_fuerte.setVisible(bool(self.paso) and not en_ajustes); self.b_abrir.setVisible(g.montado and not en_ajustes and not self.ocupado)
         # con el recurso ya montado, los que fallaron necesitan su propio boton
         self.b_reintentar.setVisible(g.montado and not en_ajustes and not self.ocupado and any(c['estado'] == 'error' for c in g.coches.values()))
-        for b in (self.b_fuerte, self.b_ajustes, self.b_anadir, self.b_carpeta, self.b_archivo):
+        for b in (self.b_fuerte, self.b_ajustes, self.b_elegir, self.b_anadir, self.b_carpeta, self.b_archivo):
             b.setEnabled(not self.ocupado)
 
     def siguiente(self):
@@ -366,6 +367,8 @@ class Ventana(QWidget):
             d.caja.addLayout(fila(None, boton(t('entendido'), d.accept, 'fuerte'))); d.open()
 
     def convierte(self):
+        if len(self.garaje.elegidos()) > nucleo.MAX_COCHES:
+            return self.elige_coches(self.convierte)
         total, hechos = max(1, len(self.garaje.coches)), set()
 
         def avance(n):
@@ -427,6 +430,32 @@ class Ventana(QWidget):
                 self.garaje.cambia(n, base=i.data(Qt.ItemDataRole.UserRole)); d.accept(); self.filas[n].pinta(); self.dice(); self.pie()
         busca.textChanged.connect(filtra); busca.returnPressed.connect(lambda: usa(caja.currentItem())); caja.itemClicked.connect(usa); caja.itemActivated.connect(lambda i: d.isVisible() and usa(i))
         d.caja.addWidget(busca); d.caja.addSpacing(6); d.caja.addWidget(caja); busca.setFocus(); d.open()
+
+    def elige_coches(self, despues=None):
+        """Hay mas coches de los que admite el juego: se marca cuales entran."""
+        g, caben = self.garaje, nucleo.MAX_COCHES
+        d = Dialogo(self, t('elige_coches', n=caben)); d.setFixedSize(480, 600)
+        cuenta, caja, dentro = etiqueta('', 'gris'), QListWidget(), set(g.elegidos()[:caben])
+        caja.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        caja.setStyleSheet(f'QListWidget::indicator {{ width: 13px; height: 13px; border: 1px solid {GRIS}; border-radius: 3px; background: {HOJA}; }}'
+                           f'QListWidget::indicator:checked {{ background: {ROJO}; border-color: {ROJO}; }}')
+        for n, c in sorted(g.coches.items(), key=lambda x: (x[1]['nombre'].lower(), x[0])):
+            i = QListWidgetItem(c['nombre']); i.setData(Qt.ItemDataRole.UserRole, n); i.setToolTip(n + nucleo.SUFIJO)
+            i.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsUserCheckable)
+            i.setCheckState(Qt.CheckState.Checked if n in dentro else Qt.CheckState.Unchecked); caja.addItem(i)
+        marcados = lambda: {i.data(Qt.ItemDataRole.UserRole) for i in map(caja.item, range(caja.count())) if i.checkState() == Qt.CheckState.Checked}
+
+        def usa():
+            g.elige(marcados()); d.accept(); self.dice(); self.lista()
+            if despues:
+                despues()
+        vale = boton(t('convertir' if despues else 'entendido'), usa, 'fuerte')
+
+        def mira(*_):
+            n = len(marcados()); cuenta.setText(t('elegidos', n=n, t=caben)); vale.setEnabled(0 < n <= caben)
+        caja.itemChanged.connect(mira); mira()
+        d.caja.addWidget(cuenta); d.caja.addSpacing(6); d.caja.addWidget(caja); d.caja.addSpacing(16)
+        d.caja.addLayout(fila(None, boton(t('cancelar'), d.reject), vale, hueco=26)); caja.setFocus(); d.open()
 
     # ---- ajustes
 

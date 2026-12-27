@@ -254,6 +254,18 @@ class Garaje:
             c.update(estado='pendiente', error='')
         self.guarda()
 
+    def elegidos(self):
+        """Los coches que entran en el recurso. Con mas de los que caben, los que se hayan elegido."""
+        todos = sorted(self.coches)
+        return todos if len(todos) <= MAX_COCHES else [n for n in todos if not self.coches[n].get('aparte')]
+
+    def elige(self, nombres):
+        cambian = [n for n, c in self.coches.items() if bool(c.get('aparte')) != (n not in nombres)]
+        for n in cambian:
+            self.coches[n]['aparte'] = n not in nombres
+        self.montado = self.montado and not cambian
+        self.guarda()
+
     # ---- convertir
 
     def _opciones(self, n):
@@ -295,25 +307,28 @@ class Garaje:
                 c.update(estado='error', error=e.par if isinstance(e, Fallo) else ['e_raro', {'d': str(e)}])
             avance(n)
 
-        elegidos = sorted(self.coches)[:]
+        elegidos = self.elegidos()
+        for n in set(self.coches) - set(elegidos[:MAX_COCHES]):
+            self.coches[n].update(estado='fuera', error=['e_cabe', {'n': MAX_COCHES}])
+            avance(n)
+        # solo se convierten los que caben; si alguno falla, su sitio es para el siguiente
+        cola, buenos = elegidos[:], []
         with cf.ThreadPoolExecutor(a_la_vez) as ex:
-            list(ex.map(uno, elegidos))
+            while cola and len(buenos) < MAX_COCHES:
+                tanda, cola = cola[:MAX_COCHES - len(buenos)], cola[MAX_COCHES - len(buenos):]
+                list(ex.map(uno, tanda))
+                buenos += [n for n in tanda if self.coches[n]['estado'] == 'convertido']
         self.aviso('f_montando')
         dentro = []
-        for n in elegidos:
+        for n in buenos:
             c = self.coches[n]
-            if c['estado'] != 'convertido':
-                continue
-            if len(dentro) >= MAX_COCHES:
-                c.update(estado='fuera', error=['e_cabe', {'n': MAX_COCHES}])
-            else:
-                try:
-                    self._motor(mods, n, 'install')
-                    ini = (mods / 'stream' / 'vehicles' / (n + SUFIJO) / 'rvr-package.ini').read_text('utf-8')
-                    c['base_usada'] = re.search(r'(?m)^template = (\S+)', ini)[1]
-                    c['estado'] = 'listo'; dentro.append(n)
-                except (Fallo, OSError, TypeError) as e:
-                    c.update(estado='error', error=e.par if isinstance(e, Fallo) else ['e_raro', {'d': str(e)}])
+            try:
+                self._motor(mods, n, 'install')
+                ini = (mods / 'stream' / 'vehicles' / (n + SUFIJO) / 'rvr-package.ini').read_text('utf-8')
+                c['base_usada'] = re.search(r'(?m)^template = (\S+)', ini)[1]
+                c['estado'] = 'listo'; dentro.append(n)
+            except (Fallo, OSError, TypeError) as e:
+                c.update(estado='error', error=e.par if isinstance(e, Fallo) else ['e_raro', {'d': str(e)}])
             avance(n)
         try:
             if not dentro:

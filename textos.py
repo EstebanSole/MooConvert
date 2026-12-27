@@ -61,6 +61,9 @@ T = {
     # elegir conduccion y preguntas
     'elige_base': ('Se conduce como…', 'Drives like…', 'Dirige como…', 'Se conduit comme…', 'Fährt sich wie…'),
     'elige_base_sub': ('VI:MP no reparte la conducción original. Elige un coche de GTA VI parecido.', 'VI:MP cannot share the original handling. Choose a similar GTA VI car.', 'O VI:MP não distribui a condução original. Escolha um carro parecido do GTA VI.', "VI:MP ne partage pas la conduite d'origine. Choisissez une voiture de GTA VI semblable.", 'VI:MP kann das Original-Fahrverhalten nicht verteilen. Wähle ein ähnliches Auto aus GTA VI.'),
+    'elegir': ('Elegir coches', 'Choose cars', 'Escolher carros', 'Choisir les voitures', 'Autos auswählen'),
+    'elige_coches': ('El juego admite {n} coches. Elige cuáles entran.', 'The game allows {n} cars. Choose which ones go in.', 'O jogo aceita {n} carros. Escolha quais entram.', 'Le jeu accepte {n} voitures. Choisissez lesquelles garder.', 'Das Spiel erlaubt {n} Autos. Wähle aus, welche dabei sind.'),
+    'elegidos': ('Elegidos: {n} de {t}', 'Chosen: {n} of {t}', 'Escolhidos: {n} de {t}', 'Choisies : {n} sur {t}', 'Ausgewählt: {n} von {t}'),
     'buscar': ('Buscar', 'Search', 'Buscar', 'Rechercher', 'Suchen'),
     'trabajando': ('Está trabajando. ¿Cerrar igualmente?', 'Still working. Close anyway?', 'Ainda está trabalhando. Fechar mesmo assim?', 'Un travail est en cours. Fermer quand même ?', 'Es läuft noch etwas. Trotzdem schließen?'),
     'ya_abierto': ('MooConvert ya está abierto.', 'MooConvert is already open.', 'O MooConvert já está aberto.', 'MooConvert est déjà ouvert.', 'MooConvert ist bereits geöffnet.'),
