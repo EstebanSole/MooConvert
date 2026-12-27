@@ -354,12 +354,16 @@ class Garaje:
         except UnicodeDecodeError:
             raise Fallo('e_cfg')
 
-    def _otros_con_lista(self):
-        """Recursos encendidos que traen su propia lista de vehiculos: solo puede haber una."""
+    def _otros(self):
+        """Las carpetas de los demas recursos encendidos."""
         lineas = re.findall(r"""(?mi)^[ \t]*(?:ensure|start|restart)[ \t]+(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"']+))""", self._lee_cfg())
         activos = {''.join(x) for x in lineas} - {RECURSO}
         carpetas = {a: busca_recurso(self.servidor / 'resources', a) for a in sorted(activos)}
-        return [a for a, d in carpetas.items() if d and next(d.glob(f'stream/**/{LISTA}'), None)]
+        return {a: d for a, d in carpetas.items() if d}
+
+    def _otros_con_lista(self):
+        """Los que traen su propia lista de vehiculos: solo puede haber una."""
+        return [a for a, d in self._otros().items() if next(d.glob(f'stream/**/{LISTA}'), None)]
 
     def _menu(self, coches):
         admin = self.servidor / 'resources' / 'nox-admin'
@@ -408,8 +412,9 @@ class Garaje:
         dentro = [m[:-len(SUFIJO)] for m in modelos if m[:-len(SUFIJO)] in self.coches]
         self._menu(dentro)
         pesos = [f.stat().st_size for f in (destino / 'stream').rglob('*') if f.is_file()]
-        # con margen: los demas recursos tambien pueden repartir archivos
-        self._cfg(True, {'vimp_stream_max_file_mb': (max(pesos) >> 20) + 1, 'vimp_stream_max_total_mb': (sum(pesos) >> 20) + 200})
+        # el total es el de todo el servidor: si no llega, VI:MP deja fuera lo ultimo, que son estos coches
+        demas = sum(f.stat().st_size for d in self._otros().values() for f in (d / 'stream').rglob('*') if f.is_file())
+        self._cfg(True, {'vimp_stream_max_file_mb': (max(pesos) >> 20) + 1, 'vimp_stream_max_total_mb': (sum(pesos) + demas >> 20) + 200})
         self.puesto = True
         self.guarda()
         return dentro

@@ -94,6 +94,17 @@ class Servidor(unittest.TestCase):
         copias = [f.read_bytes() for f in sorted(self.garaje.datos.glob('server.cfg.*.antes'))]
         self.assertEqual(copias, [b'original\n', b'original\nensure mooconvert\n'])
 
+    def test_el_limite_cuenta_los_demas_recursos(self):
+        def pesa(ruta, mb):
+            with open(ruta, 'wb') as f:
+                f.truncate(mb << 20)
+        self.cfg.write_text('ensure mapa\n')
+        for nombre in ('[mapas]/mapa', 'apagado'):
+            self.recurso(nombre, lista=False); pesa(self.servidor / 'resources' / nombre / 'stream' / 'm.zdr', 60)
+        with mock.patch.dict(nucleo.SERIE, {'vimp_stream_max_total_mb': 210}):
+            self.garaje.pon_en_servidor()
+        self.assertIn('set vimp_stream_max_total_mb 260\n', self.cfg.read_text())
+
 
 class Textos(unittest.TestCase):
     def test_todos_los_idiomas(self):
