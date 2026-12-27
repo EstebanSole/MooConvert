@@ -14,6 +14,8 @@ use std::{
 const MAX_FILES: usize = 20_000;
 const MAX_ENGINE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_NESTED_ENTRIES: usize = 65_536;
+const MAX_SCRIPT_BYTES: u64 = 1024 * 1024;
+const MAX_SCRIPTS_BYTES: usize = 16 * 1024 * 1024;
 
 // Keep the original recordings and both GTA V routing tables together. These
 // are import sources only. They cannot be mounted as GTA VI sound records.
@@ -498,6 +500,8 @@ pub(super) struct Catalog {
     pub(super) repeated: BTreeSet<String>,
     // Models left out because their file name cannot be used.
     pub(super) unnamed: BTreeSet<String>,
+    // Scripts that may hold the names of the cars.
+    pub(super) scripts: Vec<String>,
 }
 
 impl Catalog {
@@ -618,6 +622,7 @@ struct Import {
     first_unreadable: Option<String>,
     empty: BTreeSet<String>,
     unnamed: BTreeSet<String>,
+    scripts: Vec<String>,
 }
 impl Import {
     fn skip(&mut self, name: &str, reason: impl std::fmt::Display) {
@@ -641,7 +646,8 @@ impl Import {
     fn select(&mut self, raw: &str, size: u64) -> Result<Option<String>> {
         let name = base(raw)?;
         self.has_map |= name.ends_with(".ymap");
-        if (!wanted(&name) && !name.ends_with(".zip"))
+        let script = name.ends_with(".lua") && (1..=MAX_SCRIPT_BYTES).contains(&size);
+        if (!wanted(&name) && !name.ends_with(".zip") && !script)
             || (audio_source(&name) && (size == 0 || size > MAX_ENGINE_BYTES as u64)) {
             return Ok(None);
         }
@@ -665,6 +671,15 @@ impl Import {
     }
 
     fn ingest(&mut self, raw: &str, name: String, data: Vec<u8>) -> Result<()> {
+        if name.ends_with(".lua") {
+            // A name can take several lines, so the scripts that have one are kept whole.
+            let text = String::from_utf8_lossy(&data);
+            let kept: usize = self.scripts.iter().map(String::len).sum();
+            if text.contains("AddTextEntry") && kept + text.len() <= MAX_SCRIPTS_BYTES {
+                self.scripts.push(text.into_owned());
+            }
+            return Ok(());
+        }
         if name.ends_with(".zip") {
             let zip = match zip::ZipArchive::new(Cursor::new(data)) {
                 Ok(zip) => zip,
@@ -885,6 +900,7 @@ impl Import {
     fn finish(mut self) -> Result<Catalog> {
         self.catalog.add(self.sources.index()?);
         self.catalog.unnamed = self.unnamed;
+        self.catalog.scripts = self.scripts;
         if self.catalog.models.is_empty() && self.catalog.repeated.is_empty() && self.catalog.unnamed.is_empty() {
             if let Some(reason) = self.first_unreadable {
                 return Err(reason);
@@ -1330,6 +1346,53 @@ mod tests {
             let catalog = catalog.unwrap();
             assert_eq!(catalog.names(), ["one"]);
             assert!(catalog.empty.iter().eq(["two"]) && catalog.unnamed.iter().eq(["my car"]));
+        }
+    }
+
+    /// A RAR 4 with stored files.
+    fn rar(files: &[(&str, &[u8])]) -> Vec<u8> {
+        fn crc(data: &[u8]) -> u32 {
+            let mut crc = flate2::Crc::new();
+            crc.update(data);
+            crc.sum()
+        }
+        fn block(out: &mut Vec<u8>, head: Vec<u8>) {
+            out.extend((crc(&head) as u16).to_le_bytes());
+            out.extend(head);
+        }
+        let mut out = b"Rar!\x1a\x07\0".to_vec();
+        block(&mut out, vec![0x73, 0, 0, 13, 0, 0, 0, 0, 0, 0, 0]);
+        for (name, data) in files {
+            let mut head = vec![0x74, 0, 0x80];
+            head.extend((32 + name.len() as u16).to_le_bytes());
+            head.extend((data.len() as u32).to_le_bytes());
+            head.extend((data.len() as u32).to_le_bytes());
+            head.push(2);
+            head.extend(crc(data).to_le_bytes());
+            head.extend([0, 0, 0x21, 0x5a, 20, 0x30]);
+            head.extend((name.len() as u16).to_le_bytes());
+            head.extend(0x20u32.to_le_bytes());
+            head.extend(name.as_bytes());
+            block(&mut out, head);
+            out.extend(*data);
+        }
+        block(&mut out, vec![0x7b, 0, 0x40, 7, 0]);
+        out
+    }
+
+    #[test]
+    fn names_are_read_from_the_scripts_of_an_archive() {
+        let script: &[u8] = b"AddTextEntry(\n  'one',\n  'Audi R8')";
+        let files: [(&str, &[u8]); 4] = [("one/one.yft", GOOD), ("one/client.lua", script), ("one/empty.lua", b""), ("one/other.lua", b"local b")];
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pack.rar");
+        fs::write(&path, rar(&files)).unwrap();
+        let [_, zip] = read(&files.map(|(name, data)| (name, data.to_vec())));
+        for catalog in [inspect(&path), zip] {
+            let catalog = catalog.unwrap();
+            assert_eq!(catalog.names(), ["one"]);
+            assert_eq!(catalog.scripts, [std::str::from_utf8(script).unwrap()]);
+            assert!(!catalog.files("one").unwrap().contains_key("client.lua"));
         }
     }
 

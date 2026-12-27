@@ -50,13 +50,13 @@ fn run(args: &[String]) -> Result<serde_json::Value> {
                     Err(_) => unclear.push(name),
                 }
             }
-            let (empty, repeated, unnamed) = (catalog.empty.clone(), catalog.repeated.clone(), catalog.unnamed.clone());
+            let (empty, repeated, unnamed, scripts) = (catalog.empty.clone(), catalog.repeated.clone(), catalog.unnamed.clone(), catalog.scripts.clone());
             if open.is_empty() && old.is_empty() && !locked.is_empty()
                 && unclear.is_empty() && repeated.is_empty() && unnamed.is_empty() {
                 return Err("PROTEGIDO".into());
             }
             Ok(serde_json::json!({"nuevos": catalog.publish(library, open)?, "ya_estaban": old, "cifrados": locked, "vacios": empty,
-                "repetidos": repeated, "dudosos": unclear, "nombres": unnamed}))
+                "repetidos": repeated, "dudosos": unclear, "nombres": unnamed, "textos": scripts}))
         }
         [cmd, game, folder] if cmd == "referencias" => {
             references::extract(Path::new(game), Path::new(folder), None, true).map(|_| true.into())
