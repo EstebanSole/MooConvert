@@ -1,8 +1,8 @@
 # MooConvert
 
-[![downloads](https://img.shields.io/github/downloads/EstebanSole/MooConvert/MooConvert.exe?style=flat-square&label=downloads&color=B5172F)](https://github.com/EstebanSole/MooConvert/releases/latest)
+[![downloads](https://img.shields.io/github/downloads/EstebanSole/MooConvert/total?style=flat-square&label=downloads&color=B5172F)](https://github.com/EstebanSole/MooConvert/releases/latest)
 [![version](https://img.shields.io/github/v/release/EstebanSole/MooConvert?style=flat-square&label=version&color=C9A24B)](https://github.com/EstebanSole/MooConvert/releases/latest)
-[![status](https://img.shields.io/badge/status-work%20in%20progress-orange?style=flat-square)](../../issues)
+[![status](https://img.shields.io/badge/status-work%20in%20progress-orange?style=flat-square)](https://github.com/EstebanSole/MooConvert/issues)
 [![platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-6B6E76?style=flat-square)](https://github.com/EstebanSole/MooConvert/releases/latest)
 [![GTA VI 1.0.2.1](https://img.shields.io/badge/GTA%20VI-1.0.2.1-6B6E76?style=flat-square)](#download)
 [![License: free to use](https://img.shields.io/badge/license-free%20to%20use-6B6E76?style=flat-square)](LICENSE)
