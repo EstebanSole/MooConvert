@@ -24,6 +24,10 @@ fn safe(s: &str) -> bool {
         && !matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
         && !(stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && stem.as_bytes()[3].is_ascii_digit())
 }
+/// The converter only takes these names for a car.
+fn usable(model: &str) -> bool {
+    safe(model) && model.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+}
 
 fn run(args: &[String]) -> Result<serde_json::Value> {
     match args {
@@ -35,14 +39,24 @@ fn run(args: &[String]) -> Result<serde_json::Value> {
             let (old, new): (Vec<_>, Vec<_>) = catalog.names().into_iter().partition(|n| library.join(n).exists());
             let mut locked = Vec::new();
             let mut open = Vec::new();
+            let mut unclear = Vec::new();
             for name in new {
-                if catalog.is_locked(&name)? { locked.push(name) } else { open.push(name) }
+                if !usable(&name) {
+                    continue; // ya esta en unnamed
+                }
+                match catalog.is_locked(&name) {
+                    Ok(true) => locked.push(name),
+                    Ok(false) => open.push(name),
+                    Err(_) => unclear.push(name),
+                }
             }
-            if open.is_empty() && old.is_empty() && !locked.is_empty() {
+            let (empty, repeated, unnamed) = (catalog.empty.clone(), catalog.repeated.clone(), catalog.unnamed.clone());
+            if open.is_empty() && old.is_empty() && !locked.is_empty()
+                && unclear.is_empty() && repeated.is_empty() && unnamed.is_empty() {
                 return Err("PROTEGIDO".into());
             }
-            let empty = catalog.empty.clone();
-            Ok(serde_json::json!({"nuevos": catalog.publish(library, open)?, "ya_estaban": old, "cifrados": locked, "vacios": empty}))
+            Ok(serde_json::json!({"nuevos": catalog.publish(library, open)?, "ya_estaban": old, "cifrados": locked, "vacios": empty,
+                "repetidos": repeated, "dudosos": unclear, "nombres": unnamed}))
         }
         [cmd, game, folder] if cmd == "referencias" => {
             references::extract(Path::new(game), Path::new(folder), None, true).map(|_| true.into())
