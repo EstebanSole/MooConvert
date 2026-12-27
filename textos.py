@@ -26,6 +26,7 @@ T = {
     'poner': ('Poner en mi servidor', 'Add to my server', 'Colocar no meu servidor', 'Mettre sur mon serveur', 'Auf meinen Server'),
     'abrir': ('Abrir resultado', 'Open result', 'Abrir resultado', 'Ouvrir le résultat', 'Ergebnis öffnen'),
     'reintentar': ('Reintentar fallidos', 'Retry failed', 'Tentar de novo os que falharam', 'Réessayer les échecs', 'Fehlgeschlagene wiederholen'),
+    'copiar': ('Copiar informe', 'Copy report', 'Copiar relatório', 'Copier le rapport', 'Bericht kopieren'),
     # estados
     'pendiente': ('Sin convertir', 'Not converted', 'Não convertido', 'À convertir', 'Nicht konvertiert'),
     'convirtiendo': ('Convirtiendo', 'Converting', 'Convertendo', 'Conversion', 'Wird konvertiert'),
@@ -43,6 +44,7 @@ T = {
     'quitados': ('Quitados de tu servidor.', 'Removed from your server.', 'Removidos do seu servidor.', 'Retirées de votre serveur.', 'Von deinem Server entfernt.'),
     'arreglado': ('Hecho. Ya puedes entrar y sacar un coche.', 'Done. You can join and spawn a car now.', 'Feito. Já pode entrar e gerar um carro.', "C'est fait. Vous pouvez rejoindre et faire apparaître une voiture.", 'Erledigt. Du kannst jetzt beitreten und ein Auto spawnen.'),
     'guardada': ('Carpeta guardada.', 'Folder saved.', 'Pasta salva.', 'Dossier enregistré.', 'Ordner gespeichert.'),
+    'copiado': ('Informe copiado. Ya puedes pegarlo.', 'Report copied. You can paste it now.', 'Relatório copiado. Já pode colar.', 'Rapport copié. Vous pouvez le coller.', 'Bericht kopiert. Du kannst ihn jetzt einfügen.'),
     'f_datos': ('Leyendo los datos del juego…', 'Reading game data…', 'Lendo os dados do jogo…', 'Lecture des données du jeu…', 'Spieldaten werden gelesen…'),
     'f_montando': ('Montando el recurso…', 'Building the resource…', 'Montando o recurso…', 'Création de la ressource…', 'Ressource wird erstellt…'),
     # ajustes
@@ -55,6 +57,8 @@ T = {
     's_preparar': ('Preparar mi PC', 'Prepare my PC', 'Preparar meu PC', 'Préparer mon PC', 'Meinen PC vorbereiten'),
     's_quitar': ('Quitar del servidor', 'Remove from server', 'Remover do servidor', 'Retirer du serveur', 'Vom Server entfernen'),
     's_quitar_sub': ('Saca de tu servidor los coches de MooConvert. Aquí los sigues teniendo.', 'Takes the MooConvert cars off your server. You keep them here.', 'Tira do seu servidor os carros do MooConvert. Eles continuam aqui.', 'Retire de votre serveur les voitures de MooConvert. Elles restent ici.', 'Entfernt die MooConvert-Autos von deinem Server. Hier bleiben sie erhalten.'),
+    's_informe': ('Informe de errores', 'Error report', 'Relatório de erros', "Rapport d'erreurs", 'Fehlerbericht'),
+    's_informe_sub': ('Copia los últimos fallos para pegarlos en un aviso. Lleva los nombres de los coches y sus archivos.', 'Copies the latest errors so you can paste them in a bug report. It includes the names of the cars and their files.', 'Copia os últimos erros para colar em um aviso. Inclui os nomes dos carros e dos arquivos.', 'Copie les dernières erreurs pour les coller dans un signalement. Il contient les noms des voitures et de leurs fichiers.', 'Kopiert die letzten Fehler zum Einfügen in eine Meldung. Enthält die Namen der Autos und ihrer Dateien.'),
     's_idioma': ('Idioma', 'Language', 'Idioma', 'Langue', 'Sprache'),
     'sin_elegir': ('Sin elegir', 'Not chosen', 'Não escolhida', 'Non choisi', 'Nicht gewählt'),
     'creditos': ('Convierte con Vehicle Workshop, de Joe Jungmann. Los coches son de sus autores.', 'Conversion by Vehicle Workshop, by Joe Jungmann. Cars belong to their authors.', 'Conversão pelo Vehicle Workshop, de Joe Jungmann. Os carros são de seus autores.', 'Conversion par Vehicle Workshop, de Joe Jungmann. Les voitures appartiennent à leurs auteurs.', 'Konvertierung mit Vehicle Workshop von Joe Jungmann. Die Autos gehören ihren Autoren.'),

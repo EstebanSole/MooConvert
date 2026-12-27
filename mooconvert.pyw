@@ -167,8 +167,8 @@ class Fila(QWidget):
         self.nombre = QLineEdit(); self.nombre.setMaxLength(60); self.nombre.setTextMargins(-2, 0, 0, 0); self.nombre.setCursorPosition(0)
         self.nombre.editingFinished.connect(self.renombra)
         self.modelo, self.motivo = etiqueta(n + nucleo.SUFIJO, 'gris'), etiqueta('', 'error', ajusta=True)
-        self.motivo.hide()
-        izquierda = QWidget(); izquierda.setLayout(columna(self.nombre, self.modelo, self.motivo, hueco=1)); izquierda.setMinimumWidth(180)
+        self.motivo.hide(); self.copiar = boton('', lambda: v.copia_informe(n)); self.copiar.setStyleSheet(f'color: {GRIS}; font-size: 13px;'); self.copiar.hide()
+        izquierda = QWidget(); izquierda.setLayout(columna(self.nombre, self.modelo, self.motivo, fila(self.copiar, None), hueco=1)); izquierda.setMinimumWidth(180)
         self.t_base, self.t_llantas = etiqueta('', 'mini'), etiqueta('', 'mini')
         self.base, self.llantas = boton('', lambda: v.elige_base(n)), boton('', self.cambia_llantas)
         a, b = QWidget(), QWidget(); a.setFixedWidth(210); b.setFixedWidth(120)
@@ -221,6 +221,7 @@ class Fila(QWidget):
         self.punto.pon(ROJO if mal or c['estado'] == 'convirtiendo' else TINTA if c['estado'] in ('listo', 'convertido') else '#CFCABF')
         self.peso.setText(f"{c['peso'] >> 20} MB" if c['estado'] == 'listo' and c.get('peso') else '')
         self.motivo.setText(t(c['error'][0], **c['error'][1]) if mal and c['error'] else ''); self.motivo.setVisible(bool(mal and c['error']))
+        self.copiar.setText(t('copiar')); self.copiar.setVisible(c['estado'] == 'error')
         for w in (self.nombre, self.base, self.llantas, self.quitar):
             w.setEnabled(not self.v.ocupado)
 
@@ -337,7 +338,7 @@ class Ventana(QWidget):
             except nucleo.Fallo as x:
                 r, e = None, x.par
             except Exception as x:
-                (self.garaje.datos / 'errores.txt').write_text(traceback.format_exc(), 'utf-8'); r, e = None, ['e_raro', {'d': str(x)}]
+                nucleo.anota(nombre, traceback.format_exc()); r, e = None, ['e_raro', {'d': str(x)}]
             self.haz.emit(lambda: self.acaba(al_acabar, r, e))
         threading.Thread(target=hilo, daemon=True).start()
 
@@ -364,7 +365,7 @@ class Ventana(QWidget):
             d = Dialogo(self, t('no_entraron')); dentro = QWidget()
             dentro.setLayout(columna(*[columna(etiqueta(n, tam=15, peso=500), etiqueta(t(e[0], **e[1]), 'gris', ajusta=True), hueco=2, margen=(0, 0, 0, 14)) for n, e in errores[:60]], None))
             r = self.rollo(dentro); dentro.layout().setContentsMargins(0, 0, 12, 0); r.setMinimumHeight(min(320, 62 * len(errores))); d.caja.addWidget(r); d.caja.addSpacing(16)
-            d.caja.addLayout(fila(None, boton(t('entendido'), d.accept, 'fuerte'))); d.open()
+            d.caja.addLayout(fila(boton(t('copiar'), self.copia_informe), None, boton(t('entendido'), d.accept, 'fuerte'))); d.open()
 
     def convierte(self):
         if len(self.garaje.elegidos()) > nucleo.MAX_COCHES:
@@ -379,6 +380,9 @@ class Ventana(QWidget):
 
     def pon(self):
         self.trabaja(self.garaje.pon_en_servidor, lambda r: self.dice('puestos'))
+
+    def copia_informe(self, n=None):
+        QApplication.clipboard().setText(self.garaje.informe(n)); self.dice('copiado')
 
     def quita(self, n):
         if not self.ocupado:
@@ -485,6 +489,7 @@ class Ventana(QWidget):
             parte(t('s_servidor'), t('s_servidor_sub'), t('cambiar'), self.cambia_servidor, servidor or ''),
             parte(t('s_ver'), t('s_ver_sub'), t('s_preparar'), lambda: self.trabaja(g.arregla_pc, lambda r: self.dice('arreglado'))),
             parte(t('s_quitar'), t('s_quitar_sub'), t('quitar'), lambda: self.trabaja(g.quita_del_servidor, lambda r: self.dice('quitados'))),
+            parte(t('s_informe'), t('s_informe_sub'), t('copiar'), self.copia_informe),
             20, etiqueta(f"MooConvert {nucleo.VERSION}. {t('creditos')}", 'mini', ajusta=True), None))
         self.caja_ajustes.addWidget(self.rollo(dentro))
 
