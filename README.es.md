@@ -1,0 +1,79 @@
+# MooConvert
+
+[English](README.md)
+
+Convierte coches de **FiveM (GTA V)** para usarlos en un servidor de **VI:MP (GTA VI)**. Metes la carpeta de un coche o de un pack entero y sale un recurso listo para el servidor.
+
+> 🚧 **En construcción.** MooConvert todavía se está haciendo y vendrán más funciones. Puede haber cambios o fallos entre versiones. [Las ideas y los avisos de errores son bienvenidos](../../issues).
+
+> **Experimental.** Las conversiones pasan sus comprobaciones, pero cada coche hay que verlo en el juego. Haz copia de tu servidor antes de usarlo.
+
+![Ventana de MooConvert](images/cars-es.png)
+
+## Descargar
+
+En [Releases](../../releases/latest), el archivo `MooConvert.exe`. No hay que instalar nada. Ponlo en una carpeta propia: guarda los coches a su lado, en `MooConvert-archivos`.
+
+El programa no está firmado, así que Windows puede avisar al abrirlo. Si prefieres no fiarte del `.exe`, puedes [construirlo tú](#construirlo).
+
+**Hace falta:**
+- Windows de 64 bits.
+- Tu copia de GTA VI, versión **1.0.2.1**: el programa lee de ella los datos de referencia. No incluye ni reparte archivos del juego.
+- Un servidor de VI:MP.
+
+## Uso
+
+1. **Suelta en la ventana** la carpeta del coche o del pack, tal como viene para FiveM. También ZIP, RAR, 7z y `dlc.rpf` sin cifrar.
+2. **Convertir**: alrededor de medio minuto por coche, tres a la vez. Lo ya convertido no se repite.
+3. **Poner en mi servidor**, con VI:MP cerrado: copia el recurso `mooconvert` y lo activa en `server.cfg` (deja una copia del anterior).
+
+Si no encuentra el juego o el servidor, elígelos en **Ajustes**. El modelo de cada coche es su nombre de FiveM acabado en `_gta5`: `r820` pasa a ser `r820_gta5`.
+
+De cada coche se puede cambiar el nombre, las llantas (suyas o del juego) y a qué coche de GTA VI se parece al conducir: pulsa encima.
+
+El idioma se cambia arriba a la derecha: español, inglés, portugués, francés y alemán.
+
+### Con VI:MP 0.3.9
+
+Esa versión pierde la carpeta de los coches nuevos al descargarlos y no los carga. Está arreglado desde la beta 0.3.10. Mientras tanto, para verlos **en tu PC**: entra una vez al servidor, sal, cierra el juego y pulsa **Ajustes > Preparar mi PC**. Hay que repetirlo cuando cambien los coches. Los demás jugadores no los verán con la 0.3.9.
+
+## Límites
+
+- 23 coches como mucho: según el conversor, con más GTA VI se cierra al arrancar.
+- Cada coche puede ocupar 100 MB o más, y cada jugador los descarga al entrar.
+- La conducción original no pasa: VI:MP no reparte ese archivo, así que cada coche usa la de uno de GTA VI.
+- Tampoco pasan las piezas de tuning ni el sonido propio.
+- Las llantas propias no están probadas en el juego, y pueden doblar el peso.
+- Los coches cifrados por su autor (FiveM Asset Escrow) no se pueden convertir, ni se intentará.
+- Solo puede haber una lista de vehículos en el servidor (`lights_and_vehicleinfo.zmt`): mete todos los coches aquí y no la mezcles con otro recurso que traiga la suya.
+
+**Los coches son de sus autores.** Convierte y publica solo los que su licencia te permita.
+
+## Construirlo
+
+Con Rust, Visual Studio Build Tools (C++) y Python 3.10 o posterior:
+
+```powershell
+pwsh -File construir.ps1
+```
+
+Descarga Vehicle Workshop 0.1.7, lo compila sin modificar y deja el programa en `obra/dist/MooConvert.exe`.
+
+| Archivo | Qué es |
+|---|---|
+| `mooconvert.pyw` | La ventana |
+| `textos.py` | Los textos en todos los idiomas |
+| `nucleo.py` | Todo lo demás: meter coches, convertir, montar el recurso y ponerlo en el servidor |
+| `importar/` | El lector de carpetas y comprimidos (Rust) |
+| `motor/bases.json` | Los coches de GTA VI que se pueden elegir para la conducción |
+
+## Créditos
+
+- El motor de conversión es [Vehicle Workshop](https://github.com/joe85/vehicle-workshop), de Joe Jungmann (0BSD). `importar/` es una adaptación de su lector.
+- Los nombres de los coches son de [gta6-hash-database](https://github.com/NotHGM/gta6-hash-database), de NotHGM (MIT).
+- La ventana usa [Qt para Python](https://doc.qt.io/qtforpython/) (LGPLv3) y la tipografía [Outfit](https://github.com/Outfitio/Outfit-Fonts) (OFL).
+- El resto, en [LICENCIAS-DE-TERCEROS.txt](LICENCIAS-DE-TERCEROS.txt).
+
+**Licencia:** puedes usarlo gratis, pero no modificarlo ni volver a subirlo a otro sitio. El código está a la vista para que cualquiera pueda revisarlo. Los detalles, en [LICENSE](LICENSE).
+
+No tiene relación con Rockstar Games, Take-Two, Cfx.re ni VI:MP.

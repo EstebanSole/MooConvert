@@ -1,24 +1,3 @@
-MooConvert - Licencia de uso
-Copyright (c) 2026 nox. Todos los derechos reservados.
-
-1. Puedes descargar y usar MooConvert gratis, tambien en servidores que ganen dinero.
-   Lo que conviertas con el es tuyo en lo que toca a MooConvert; los coches siguen
-   siendo de sus autores.
-2. No puedes modificar MooConvert, publicar versiones modificadas, venderlo ni volver
-   a subirlo a otro sitio sin permiso escrito del autor. Para compartirlo, enlaza su
-   pagina oficial.
-3. El codigo esta publicado para que cualquiera pueda leerlo y construir el programa
-   tal cual. Eso no da permiso para modificarlo.
-4. Excepciones: el software de terceros conserva su propia licencia
-   (LICENCIAS-DE-TERCEROS.txt) y nada de lo anterior la limita. En concreto, puedes
-   cambiar las bibliotecas Qt / PySide6 por otra version, volver a construir el
-   programa con ellas y hacer la ingenieria inversa necesaria para depurar ese cambio,
-   como pide la LGPLv3. Tampoco se limita lo que permiten los terminos de GitHub.
-5. Se entrega tal cual, sin garantias de ningun tipo. El autor no responde de los
-   danos que pueda causar su uso, hasta donde lo permita la ley.
-
-------------------------------------------------------------------------------
-
 MooConvert - Licence (English translation; the Spanish text prevails)
 Copyright (c) 2026 nox. All rights reserved.
 
@@ -37,3 +16,24 @@ Copyright (c) 2026 nox. All rights reserved.
    limit what the GitHub terms of service allow.
 5. Provided as is, without warranty of any kind. The author is not liable for damages
    arising from its use, to the extent the law allows.
+
+------------------------------------------------------------------------------
+
+MooConvert - Licencia de uso
+Copyright (c) 2026 nox. Todos los derechos reservados.
+
+1. Puedes descargar y usar MooConvert gratis, tambien en servidores que ganen dinero.
+   Lo que conviertas con el es tuyo en lo que toca a MooConvert; los coches siguen
+   siendo de sus autores.
+2. No puedes modificar MooConvert, publicar versiones modificadas, venderlo ni volver
+   a subirlo a otro sitio sin permiso escrito del autor. Para compartirlo, enlaza su
+   pagina oficial.
+3. El codigo esta publicado para que cualquiera pueda leerlo y construir el programa
+   tal cual. Eso no da permiso para modificarlo.
+4. Excepciones: el software de terceros conserva su propia licencia
+   (LICENCIAS-DE-TERCEROS.txt) y nada de lo anterior la limita. En concreto, puedes
+   cambiar las bibliotecas Qt / PySide6 por otra version, volver a construir el
+   programa con ellas y hacer la ingenieria inversa necesaria para depurar ese cambio,
+   como pide la LGPLv3. Tampoco se limita lo que permiten los terminos de GitHub.
+5. Se entrega tal cual, sin garantias de ningun tipo. El autor no responde de los
+   danos que pueda causar su uso, hasta donde lo permita la ley.

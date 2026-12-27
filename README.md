@@ -1,77 +1,77 @@
 # MooConvert
 
-[English](README.en.md)
+[Español](README.es.md)
 
-Convierte coches de **FiveM (GTA V)** para usarlos en un servidor de **VI:MP (GTA VI)**. Metes la carpeta de un coche o de un pack entero y sale un recurso listo para el servidor.
+Converts **FiveM (GTA V)** cars for use on a **VI:MP (GTA VI)** server. Drop in a car or a whole pack and get a resource ready for your server.
 
-> **Experimental.** Las conversiones pasan sus comprobaciones, pero cada coche hay que verlo en el juego. Haz copia de tu servidor antes de usarlo.
+> 🚧 **Work in progress.** MooConvert is still being built and more features are on the way. Things may change or fail between versions. [Ideas and bug reports are welcome](../../issues).
 
-![Ventana de MooConvert](captura.png)
+> **Experimental.** Conversions pass their checks, but look at every car in the game. Back up your server first.
 
-## Descargar
+![MooConvert start window: drop your cars here](images/start.png)
 
-En [Releases](../../releases/latest), el archivo `MooConvert.exe`. No hay que instalar nada. Ponlo en una carpeta propia: guarda los coches a su lado, en `MooConvert-archivos`.
+## Download
 
-El programa no está firmado, así que Windows puede avisar al abrirlo. Si prefieres no fiarte del `.exe`, puedes [construirlo tú](#construirlo).
+Get `MooConvert.exe` from [Releases](../../releases/latest). There is nothing to install. Put it in its own folder: it keeps your cars next to it, in `MooConvert-archivos`.
 
-**Hace falta:**
-- Windows de 64 bits.
-- Tu copia de GTA VI, versión **1.0.2.1**: el programa lee de ella los datos de referencia. No incluye ni reparte archivos del juego.
-- Un servidor de VI:MP.
+The program is not signed, so Windows may warn you when you open it. You can also [build it yourself](#build).
 
-## Uso
+**You need:**
+- 64-bit Windows.
+- Your own copy of GTA VI, version **1.0.2.1**. MooConvert reads reference data from it and does not include or share game files.
+- A VI:MP server.
 
-1. **Suelta en la ventana** la carpeta del coche o del pack, tal como viene para FiveM. También ZIP, RAR, 7z y `dlc.rpf` sin cifrar.
-2. **Convertir**: alrededor de medio minuto por coche, tres a la vez. Lo ya convertido no se repite.
-3. **Poner en mi servidor**, con VI:MP cerrado: copia el recurso `mooconvert` y lo activa en `server.cfg` (deja una copia del anterior).
+## Use
 
-Si no encuentra el juego o el servidor, elígelos en **Ajustes**. El modelo de cada coche es su nombre de FiveM acabado en `_gta5`: `r820` pasa a ser `r820_gta5`.
+1. **Drop** a car or pack folder on the window. ZIP, RAR, 7z and unencrypted `dlc.rpf` files also work.
+2. Press **Convert**. Each car takes about half a minute, three at a time.
+3. Close VI:MP and press **Add to my server**. This copies the `mooconvert` resource and enables it in `server.cfg`, keeping a copy of the previous file.
 
-De cada coche se puede cambiar el nombre, las llantas (suyas o del juego) y a qué coche de GTA VI se parece al conducir: pulsa encima.
+If the game or server is not found, choose its folder in **Settings**. Each model is its FiveM name plus `_gta5`: `r820` becomes `r820_gta5`. Change the language at the top right.
 
-El idioma se cambia arriba a la derecha: español, inglés, portugués, francés y alemán.
+![Car list while converting](images/cars.png)
 
-### Con VI:MP 0.3.9
+Click a car to rename it, choose its wheels (its own or from the game) or pick the GTA VI car it drives like:
 
-Esa versión pierde la carpeta de los coches nuevos al descargarlos y no los carga. Está arreglado desde la beta 0.3.10. Mientras tanto, para verlos **en tu PC**: entra una vez al servidor, sal, cierra el juego y pulsa **Ajustes > Preparar mi PC**. Hay que repetirlo cuando cambien los coches. Los demás jugadores no los verán con la 0.3.9.
+![Choosing how the car drives](images/handling.png)
 
-## Límites
+![Settings](images/settings.png)
 
-- 23 coches como mucho: según el conversor, con más GTA VI se cierra al arrancar.
-- Cada coche puede ocupar 100 MB o más, y cada jugador los descarga al entrar.
-- La conducción original no pasa: VI:MP no reparte ese archivo, así que cada coche usa la de uno de GTA VI.
-- Tampoco pasan las piezas de tuning ni el sonido propio.
-- Las llantas propias no están probadas en el juego, y pueden doblar el peso.
-- Los coches cifrados por su autor (FiveM Asset Escrow) no se pueden convertir, ni se intentará.
-- Solo puede haber una lista de vehículos en el servidor (`lights_and_vehicleinfo.zmt`): mete todos los coches aquí y no la mezcles con otro recurso que traiga la suya.
+**VI:MP 0.3.9** does not load new cars; this is fixed from beta 0.3.10. To see them on your own PC, join your server once, leave, close the game and press **Settings > Prepare my PC**. Other players on 0.3.9 will not see them.
 
-**Los coches son de sus autores.** Convierte y publica solo los que su licencia te permita.
+## Limits
 
-## Construirlo
+- 23 cars at most: according to the converter, GTA VI crashes on startup with more.
+- A car can take 100 MB or more, and every player downloads it.
+- Original handling, tuning parts and custom sounds are not converted. Each car drives like a GTA VI car you choose.
+- Original wheels have not been tested in the game and can double the size.
+- Cars encrypted by their author (FiveM Asset Escrow) cannot be converted, and there are no plans to try.
+- A server can only have one vehicle list (`lights_and_vehicleinfo.zmt`).
 
-Con Rust, Visual Studio Build Tools (C++) y Python 3.10 o posterior:
+**Cars belong to their authors.** Only convert and publish what their licence allows.
+
+## Build
+
+With Rust, Visual Studio Build Tools (C++) and Python 3.10 or later:
 
 ```powershell
 pwsh -File construir.ps1
 ```
 
-Descarga Vehicle Workshop 0.1.7, lo compila sin modificar y deja el programa en `obra/dist/MooConvert.exe`.
+It downloads Vehicle Workshop 0.1.7, compiles it unmodified and leaves the program in `obra/dist/MooConvert.exe`.
 
-| Archivo | Qué es |
+| File | What it is |
 |---|---|
-| `mooconvert.pyw` | La ventana |
-| `textos.py` | Los textos en todos los idiomas |
-| `nucleo.py` | Todo lo demás: meter coches, convertir, montar el recurso y ponerlo en el servidor |
-| `importar/` | El lector de carpetas y comprimidos (Rust) |
-| `motor/bases.json` | Los coches de GTA VI que se pueden elegir para la conducción |
+| `mooconvert.pyw` | The window |
+| `textos.py` | All texts, in every language |
+| `nucleo.py` | Everything else: adding cars, converting, building the resource and installing it |
+| `importar/` | The folder and archive reader (Rust) |
+| `motor/bases.json` | The GTA VI cars you can choose for the handling |
 
-## Créditos
+## Credits
 
-- El motor de conversión es [Vehicle Workshop](https://github.com/joe85/vehicle-workshop), de Joe Jungmann (0BSD). `importar/` es una adaptación de su lector.
-- Los nombres de los coches son de [gta6-hash-database](https://github.com/NotHGM/gta6-hash-database), de NotHGM (MIT).
-- La ventana usa [Qt para Python](https://doc.qt.io/qtforpython/) (LGPLv3) y la tipografía [Outfit](https://github.com/Outfitio/Outfit-Fonts) (OFL).
-- El resto, en [LICENCIAS-DE-TERCEROS.txt](LICENCIAS-DE-TERCEROS.txt).
+The conversion engine is [Vehicle Workshop](https://github.com/joe85/vehicle-workshop) by Joe Jungmann (0BSD). Car names come from [gta6-hash-database](https://github.com/NotHGM/gta6-hash-database) (MIT). The window uses [Qt for Python](https://doc.qt.io/qtforpython/) (LGPLv3) and the [Outfit](https://github.com/Outfitio/Outfit-Fonts) typeface (OFL). See [third-party licences](LICENCIAS-DE-TERCEROS.txt).
 
-**Licencia:** puedes usarlo gratis, pero no modificarlo ni volver a subirlo a otro sitio. El código está a la vista para que cualquiera pueda revisarlo. Los detalles, en [LICENSE](LICENSE).
+**Licence:** free to use, but you may not modify it or re-upload it elsewhere. The source is public so that anyone can review it. See [LICENSE](LICENSE).
 
-No tiene relación con Rockstar Games, Take-Two, Cfx.re ni VI:MP.
+Not affiliated with Rockstar Games, Take-Two, Cfx.re or VI:MP.
