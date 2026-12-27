@@ -14,6 +14,11 @@
 Converts **FiveM (GTA V)** cars for use on a **VI:MP (GTA VI)** server. Drop in a car or a whole pack and get a resource ready for your server.
 
 > 🚧 **Work in progress.** MooConvert is still being built and more features are on the way. Things may change or fail between versions. [Ideas and bug reports are welcome](../../issues).
+>
+> **Being worked on now**, not in the program yet:
+> - 👕 Clothing conversion
+> - 🗺️ Map conversion
+> - ➕ And more
 
 > **Experimental.** Conversions pass their checks, but look at every car in the game. Back up your server first.
 

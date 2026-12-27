@@ -14,6 +14,11 @@
 Convierte coches de **FiveM (GTA V)** para usarlos en un servidor de **VI:MP (GTA VI)**. Metes la carpeta de un coche o de un pack entero y sale un recurso listo para el servidor.
 
 > 🚧 **En construcción.** MooConvert todavía se está haciendo y vendrán más funciones. Puede haber cambios o fallos entre versiones. [Las ideas y los avisos de errores son bienvenidos](../../issues).
+>
+> **Ahora mismo estoy con**, todavía no está en el programa:
+> - 👕 Conversión de ropa
+> - 🗺️ Conversión de mapas
+> - ➕ Y más cosas
 
 > **Experimental.** Las conversiones pasan sus comprobaciones, pero cada coche hay que verlo en el juego. Haz copia de tu servidor antes de usarlo.
 
