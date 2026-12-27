@@ -49,6 +49,22 @@ def motivo(texto):
 
 
 _vivos, _cerrojo_vivos, _cerrando = set(), threading.Lock(), False
+_registro, _cerrojo_registro = None, threading.Lock()       # el archivo lo pone Garaje
+MAX_REGISTRO, SEPARA = 1 << 20, '\n==== '
+
+
+def anota(titulo, texto):
+    """Guarda un fallo entero en registro.txt. No poder escribirlo no es otro fallo."""
+    if not _registro:
+        return
+    with _cerrojo_registro:
+        try:
+            antes = _registro.read_text('utf-8', errors='replace') if _registro.is_file() else ''
+            if len(antes) > MAX_REGISTRO:       # se queda la mitad mas nueva
+                antes = SEPARA + antes[-MAX_REGISTRO // 2:].partition(SEPARA)[2]
+            escribe(_registro, f'{antes}{SEPARA}{datetime.now():%Y-%m-%d %H:%M:%S} {titulo}\n{texto.strip()[-20000:]}\n')
+        except OSError:
+            pass
 
 
 def corta():
@@ -68,6 +84,7 @@ def corta():
 def ejecuta(*orden, entorno=None, limite=600):
     env = {k: v for k, v in os.environ.items() if not k.startswith('RAGECONV_')}
     env.update(RAGECONV_ROOT=str(MOTOR), **(entorno or {}))
+    que = ' '.join(Path(o).name for o in orden)     # sin las carpetas de quien lo usa
     with _cerrojo_vivos:
         if _cerrando:
             raise Fallo('e_motor', d='-')
@@ -79,12 +96,16 @@ def ejecuta(*orden, entorno=None, limite=600):
         salida, error = p.communicate(timeout=limite)
     except subprocess.TimeoutExpired:
         p.kill(); p.communicate()
+        anota(que, f'Timeout: {limite} s')
         raise Fallo('e_tarda')
     finally:
         with _cerrojo_vivos:
             _vivos.discard(p)
     if p.returncode:
-        raise motivo(error or salida)
+        fallo = motivo(error or salida)
+        if fallo.clave not in ('e_nada', 'e_mapa', 'e_cifrado') and not _cerrando:     # eso no es un fallo del programa
+            anota(que, f'Exit code: {p.returncode}\n{error}\n{salida}')
+        raise fallo
     return salida
 
 
@@ -151,6 +172,8 @@ class Garaje:
         self.imports, self.ref = self.datos / 'imports', self.datos / 'referencias'
         for d in (self.imports, self.datos / 'prepared', self.salida):
             d.mkdir(parents=True, exist_ok=True)
+        global _registro
+        _registro = self.registro = self.datos / 'registro.txt'
         self.ficha = self.datos / 'coches.json'
         try:
             guardado = json.loads(self.ficha.read_text('utf-8'))
@@ -170,6 +193,28 @@ class Garaje:
     def guarda(self):
         with self.cerrojo:
             escribe(self.ficha, json.dumps({'juego': self.juego, 'idioma': self.idioma, 'montado': self.montado, 'puesto': self.puesto, 'servidor': str(self.servidor), 'coches': self.coches}, ensure_ascii=False, indent=1))
+
+    def informe(self, n=None):
+        """Lo que hace falta para avisar de un fallo: de un coche, o de todos los que han fallado."""
+        try:
+            apuntes = self.registro.read_text('utf-8', errors='replace').split(SEPARA)[1:]
+        except OSError:
+            apuntes = []
+        lineas = [f'MooConvert {VERSION} | Windows {".".join(map(str, sys.getwindowsversion()[:3]))} | {self.idioma or "-"}']
+        for k in [n] if n else [k for k, c in self.coches.items() if c['estado'] == 'error']:
+            c = self.coches[k]
+            lineas.append(f"\n{k + SUFIJO} | {c['estado']} | base: {c['base'] or 'auto'} | llantas: {c['llantas']}")
+            if c['error']:
+                lineas.append(f"{c['error'][0]}: {t(c['error'][0], **c['error'][1])}")
+            carpeta = self.imports / k
+            if carpeta.is_dir():
+                lineas += [f'  {f.name} ({f.stat().st_size} bytes)' for f in sorted(carpeta.iterdir()) if f.is_file()][:60]
+        if n:
+            apuntes = [a for a in apuntes if n + SUFIJO in a.partition('\n')[0].split()][-1:]
+        texto = '\n'.join(lineas) + '\n' + ''.join(SEPARA + (a if len(a) < 6000 else f"{a.partition(chr(10))[0]}\n…{a[-6000:]}") for a in apuntes[-5:])     # la causa va al final
+        for ruta in {str(Path.home()), Path.home().as_posix(), str(Path.home()).replace('\\', '\\\\')}:
+            texto = re.sub(re.escape(ruta), '~', texto, flags=re.I)
+        return texto.strip() + '\n'
 
     # ---- meter coches
 
