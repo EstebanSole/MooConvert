@@ -39,6 +39,9 @@ MOTIVOS = [('PROTEGIDO', 'e_cifrado'), ('No GTA V vehicle YFT', 'e_nada'), ('map
            ('Encrypted RPF entry', 'e_rpf'), ('Password', 'e_clave'), ('password', 'e_clave'), ('Multi-part RAR', 'e_partes'), ('exceed', 'e_grande'),
            ('Multiple versions of', 'e_repetido'), ('Unsupported or incomplete GTA VI', 'e_version'), ('runcated', 'e_roto'), ('Empty file', 'e_roto'), ('Re-import the original', 'e_faltan')]
 
+# lo que el importador deja fuera de un pack -> por que
+AVISOS = (('cifrados', 'e_cifrado'), ('vacios', 'e_roto'), ('repetidos', 'e_repetido'), ('nombres', 'e_nombre'))
+
 
 def motivo(texto):
     texto = (texto or '').strip()
@@ -186,22 +189,28 @@ class Garaje:
         nuevos, estaban, errores = [], [], []
 
         def prueba(ruta, hondo=0):
+            dudosos, fallo = [], None
             try:
                 r = json.loads(ejecuta(MOTOR / 'mooconvert-importar.exe', 'importar', self.imports, ruta))
                 nuevos.extend(r['nuevos']); estaban.extend(r['ya_estaban'])
-                errores.extend((n, [clave, {}]) for grupo, clave in (('cifrados', 'e_cifrado'), ('vacios', 'e_roto')) for n in r[grupo])
-                return
+                errores.extend((n, [clave, {}]) for grupo, clave in AVISOS for n in r[grupo])
+                dudosos = [(n, ['e_dudoso', {}]) for n in r['dudosos']]
             except Fallo as e:
-                hijos = []
-                if ruta.is_dir() and hondo < 4:
-                    hijos = sorted(h for h in ruta.iterdir() if h.is_dir() or h.suffix.lower() in ('.zip', '.7z', '.rar', '.rpf'))
-                # stream/ y data/ van juntas: ahi dentro ya no se puede separar
-                if not hijos or any(h.name.lower() in ('stream', 'data') for h in hijos):
-                    errores.append((ruta.name, e.par))
-                    return
+                fallo = e
+            if not fallo and not dudosos:
+                return
+            # en una carpeta aun se puede probar cada subcarpeta por separado
+            hijos = []
+            if ruta.is_dir() and hondo < 4:
+                hijos = sorted(h for h in ruta.iterdir() if h.is_dir() or h.suffix.lower() in ('.zip', '.7z', '.rar', '.rpf'))
+            # stream/ y data/ van juntas: ahi dentro ya no se puede separar
+            if not hijos or any(h.name.lower() in ('stream', 'data') for h in hijos):
+                errores.extend(dudosos or [(ruta.name, fallo.par)])
+                return
             antes = len(errores)
             for h in hijos:
                 prueba(h, hondo + 1)
+            errores.extend(dudosos)
             # carpetas sin coches dentro de un pack: no son un error si lo demas ha entrado
             if nuevos or estaban:
                 errores[antes:] = [x for x in errores[antes:] if x[1][0] != 'e_nada']
@@ -222,6 +231,9 @@ class Garaje:
                 if n not in self.coches:
                     self._nuevo(n, nombres)
         self.guarda()
+        # al probar las subcarpetas, un aviso puede salir dos veces o ser de un coche que al final ha entrado
+        avisos = {clave for _, clave in AVISOS} | {'e_dudoso'}
+        errores = [x for i, x in enumerate(errores) if x not in errores[:i] and not (x[1][0] in avisos and x[0] in nuevos)]
         return nuevos, sorted(set(estaban) - set(nuevos)), errores
 
     def quita(self, nombres):

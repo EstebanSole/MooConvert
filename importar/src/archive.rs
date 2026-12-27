@@ -171,6 +171,14 @@ fn model(file: &str) -> Option<&str> {
     )
 }
 
+/// The files that are only this model's, to tell a copy from another version.
+fn own_files<'a>(group: &'a Assets, name: &str) -> BTreeMap<&'a str, &'a [u8]> {
+    group.files.iter()
+        .filter(|(file, _)| model(file) == Some(name)
+            || file.strip_suffix(".ytd").is_some_and(|s| s.strip_suffix("+hi").unwrap_or(s) == name))
+        .map(|(file, bytes)| (file.as_str(), bytes.as_slice())).collect()
+}
+
 fn extract_tag_texts(slice: &str, tag: &str, out: &mut BTreeSet<String>) {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
@@ -291,22 +299,23 @@ fn carcols_kit_parts(model: &str, variations: &[u8], carcols: &[u8]) -> BTreeSet
 struct Package {
     groups: BTreeMap<String, Assets>,
     models: BTreeMap<String, String>,
+    // Models found with different files in several folders: none of them is taken.
+    repeated: BTreeSet<String>,
     mod_parts: BTreeSet<String>,
 }
 
 impl Package {
     fn index(&mut self) -> Result<()> {
+        let mut copies: Vec<(String, String)> = Vec::new();
         for (scope, assets) in &self.groups {
             for name in assets.files.keys().filter_map(|f| model(f)) {
                 if !safe(name) {
                     return Err("Invalid model name.".into());
                 }
-                if let Some(other) = self.models.insert(name.into(), scope.clone()) {
-                    if other != *scope {
-                        return Err(format!(
-                            "Multiple versions of {name} found in different folders."
-                        ));
-                    }
+                // The first folder is kept. Its copies are compared below.
+                let first = self.models.entry(name.into()).or_insert_with(|| scope.clone());
+                if first != scope && copies.last().is_none_or(|(n, s)| n != name || s != scope) {
+                    copies.push((name.into(), scope.clone()));
                 }
             }
         }
@@ -329,7 +338,16 @@ impl Package {
         self.keep_loose_props();
         // Associate data/ with its sibling stream/ using the nearest common
         // ancestor. A folder outside all vehicle branches is shared.
-        let scopes: BTreeSet<_> = self.models.values().cloned().collect();
+        let mut scopes: BTreeSet<_> = self.models.values().cloned().collect();
+        // Two cars may use the same name for a tuning part. That is not a repeated car.
+        copies.retain(|(name, _)| self.models.contains_key(name));
+        for (name, scope) in copies {
+            if own_files(&self.groups[&self.models[&name]], &name) != own_files(&self.groups[&scope], &name) {
+                self.repeated.insert(name);
+            }
+            scopes.insert(scope);
+        }
+        self.models.retain(|name, _| !self.repeated.contains(name));
         let mut branches = BTreeSet::new();
         for scope in &scopes {
             branches.insert(scope.as_str());
@@ -411,7 +429,7 @@ impl Package {
                 }
                 if let Some(stem) = file.strip_suffix(".ytd") {
                     let owner = stem.strip_suffix("+hi").unwrap_or(stem);
-                    if owner != name && self.models.contains_key(owner) {
+                    if owner != name && (self.models.contains_key(owner) || self.repeated.contains(owner)) {
                         continue;
                     }
                 }
@@ -425,7 +443,7 @@ impl Package {
                 if (file.ends_with(".gxt2") || audio_source(file)) && files.contains_key(file.as_str()) {
                     continue;
                 }
-                if files.insert(file.as_str(), bytes.as_slice()).is_some() {
+                if files.insert(file.as_str(), bytes.as_slice()).is_some_and(|other| other != bytes.as_slice()) {
                     return Err(format!("Ambiguous shared asset: {file}"));
                 }
             }
@@ -476,20 +494,30 @@ pub(super) struct Catalog {
     models: BTreeMap<String, usize>,
     // Models left out because their file is empty.
     pub(super) empty: BTreeSet<String>,
+    // Models left out because there are several different versions of them.
+    pub(super) repeated: BTreeSet<String>,
+    // Models left out because their file name cannot be used.
+    pub(super) unnamed: BTreeSet<String>,
 }
 
 impl Catalog {
-    fn add(&mut self, package: Package) -> Result<()> {
-        if package.models.is_empty() {
-            return Ok(());
-        }
+    fn add(&mut self, package: Package) {
+        self.repeated.extend(package.repeated.iter().cloned());
         for name in package.models.keys() {
-            if self.models.insert(name.clone(), self.packages.len()).is_some() {
-                return Err(format!("Multiple versions of {name} found in different archives."));
+            match self.models.get(name) {
+                None => {
+                    self.models.insert(name.clone(), self.packages.len());
+                }
+                Some(&other) => {
+                    let other = &self.packages[other];
+                    if own_files(&other.groups[&other.models[name]], name) != own_files(&package.groups[&package.models[name]], name) {
+                        self.repeated.insert(name.clone());
+                    }
+                }
             }
         }
         self.packages.push(package);
-        Ok(())
+        self.models.retain(|name, _| !self.repeated.contains(name));
     }
 
     pub(super) fn names(&self) -> Vec<String> {
@@ -589,6 +617,7 @@ struct Import {
     has_map: bool,
     first_unreadable: Option<String>,
     empty: BTreeSet<String>,
+    unnamed: BTreeSet<String>,
 }
 impl Import {
     fn skip(&mut self, name: &str, reason: impl std::fmt::Display) {
@@ -600,6 +629,13 @@ impl Import {
     fn skip_empty(&mut self, raw: &str, name: &str) {
         self.empty.extend(model(name).map(str::to_owned));
         self.skip(raw, "Empty file.");
+    }
+
+    /// A model with an unusable name is reported. Hidden files, such as the ones macOS adds to a ZIP, are not cars.
+    fn check_name(&mut self, name: &str) {
+        if let Some(model) = model(name).filter(|m| !m.starts_with('.') && !super::usable(m)) {
+            self.unnamed.insert(model.to_owned());
+        }
     }
 
     fn select(&mut self, raw: &str, size: u64) -> Result<Option<String>> {
@@ -641,7 +677,8 @@ impl Import {
             let outer = std::mem::take(&mut self.sources);
             read_zip(zip, self, true).map_err(|e| format!("{raw} — {e}"))?;
             let inner = std::mem::replace(&mut self.sources, outer);
-            return self.catalog.add(inner.index()?);
+            self.catalog.add(inner.index()?);
+            return Ok(());
         }
         if name.ends_with(".rpf") {
             // Discard partial results from a failed DLC without refunding its
@@ -667,6 +704,7 @@ impl Import {
             }
             Ok(())
         } else {
+            self.check_name(&name);
             let folder = raw.rsplit_once(['/', '\\']).map_or("", |(dir, _)| dir);
             self.sources
                 .loose
@@ -759,6 +797,10 @@ impl Import {
         use RpfError::{Fatal, Unreadable};
         let flags = word(row, 4);
         let resource = flags & 0x80000000 != 0;
+        if !resource && word(row, 0) >> 16 | (flags & 255) << 16 == 0 && word(row, 8) == 0 && !name.ends_with(".rpf") {
+            self.skip_empty(name, name);
+            return Ok(());
+        }
         let offset = ((flags >> 8) & 0x7fffff) as usize * 512;
         if offset < names_end {
             return Err("RPF entry overlaps its directory.".into());
@@ -833,6 +875,7 @@ impl Import {
             if let Some(owner) = container.strip_suffix("_mods.rpf") {
                 self.packed.add_attachment(owner, name.to_owned(), payload).map_err(Fatal)?;
             } else {
+                self.check_name(name);
                 self.packed.add_asset(container, name.to_owned(), payload).map_err(Fatal)?;
             }
         }
@@ -840,8 +883,9 @@ impl Import {
     }
 
     fn finish(mut self) -> Result<Catalog> {
-        self.catalog.add(self.sources.index()?)?;
-        if self.catalog.models.is_empty() {
+        self.catalog.add(self.sources.index()?);
+        self.catalog.unnamed = self.unnamed;
+        if self.catalog.models.is_empty() && self.catalog.repeated.is_empty() && self.catalog.unnamed.is_empty() {
             if let Some(reason) = self.first_unreadable {
                 return Err(reason);
             }
@@ -859,7 +903,7 @@ impl Import {
 impl Sources {
     fn index(mut self) -> Result<Package> {
         self.addons.index()?;
-        if !self.addons.models.is_empty() {
+        if !self.addons.models.is_empty() || !self.addons.repeated.is_empty() {
             return Ok(self.addons);
         }
         // A loose base still owns the shell kept in a top-level `<base>_mods.rpf`.
@@ -1185,6 +1229,121 @@ mod tests {
             assert_eq!(catalog.names(), ["one"]);
             assert!(catalog.empty.iter().eq(["two"]));
             assert!(!catalog.files("one").unwrap().contains_key("handling.meta"));
+        }
+    }
+
+    #[test]
+    fn different_versions_of_a_car_leave_the_others_alone() {
+        let mut files = pack(GOOD);
+        files.push(("pack/three/stream/two.yft", b"RSC7 other".to_vec()));
+        files.push(("pack/three/data/shared.ytd", GOOD.to_vec()));
+        for catalog in read(&files) {
+            let catalog = catalog.unwrap();
+            assert_eq!(catalog.names(), ["one"]);
+            assert!(catalog.repeated.iter().eq(["two"]));
+            assert!(catalog.files("one").unwrap().keys().eq(["one.yft", "one.ytd"].iter()));
+        }
+    }
+
+    #[test]
+    fn a_repeated_car_does_not_leave_its_textures_in_another() {
+        let mut files = pack(GOOD);
+        files.push(("pack/one/stream/two.yft", b"RSC7 other".to_vec()));
+        files.push(("pack/one/stream/two.ytd", GOOD.to_vec()));
+        for catalog in read(&files) {
+            assert!(!catalog.unwrap().files("one").unwrap().contains_key("two.ytd"));
+        }
+    }
+
+    #[test]
+    fn exact_copies_are_one_car() {
+        let mut files = pack(GOOD);
+        files.push(("pack/copy/stream/two.yft", GOOD.to_vec()));
+        files.push(("pack/copy/stream/two.ytd", GOOD.to_vec()));
+        for catalog in read(&files) {
+            let catalog = catalog.unwrap();
+            assert_eq!(catalog.names(), ["one", "two"]);
+            assert!(catalog.repeated.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_tuning_part_with_the_same_name_is_not_a_repeated_car() {
+        let mut files = pack(GOOD);
+        let kit = b"<X><Kits><Item><visibleMods><Item><modelName>wing</modelName></Item></visibleMods></Item></Kits></X>";
+        files.push(("pack/one/data/carcols.meta", kit.to_vec()));
+        files.push(("pack/one/stream/wing.yft", GOOD.to_vec()));
+        files.push(("pack/two/stream/wing.yft", b"RSC7 other".to_vec()));
+        for catalog in read(&files) {
+            let catalog = catalog.unwrap();
+            assert_eq!(catalog.names(), ["one", "two"]);
+            assert!(catalog.repeated.is_empty());
+            assert_eq!(catalog.files("two").unwrap()["wing.yft"], b"RSC7 other");
+        }
+    }
+
+    #[test]
+    fn a_zip_inside_with_another_version_leaves_the_others_alone() {
+        let inner = |files: &[(&str, &[u8])]| {
+            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            for (name, data) in files {
+                zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+                zip.write_all(data).unwrap();
+            }
+            zip.finish().unwrap().into_inner()
+        };
+        let files = [("a.zip", inner(&[("one.yft", GOOD), ("two.yft", GOOD)])),
+            ("b.zip", inner(&[("two.yft", b"RSC7 other")])), ("c.zip", inner(&[("two.yft", GOOD), ("one.yft", GOOD)]))];
+        let catalog = read(&files)[1].as_ref().unwrap().names();
+        assert_eq!(catalog, ["one"]);
+    }
+
+    /// An open RPF7 with stored files, one after another.
+    fn rpf(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let (mut rows, mut names, mut body) = (Vec::new(), Vec::new(), Vec::new());
+        for (name, data) in files {
+            let sector = 8 + body.len() as u32 / 512;
+            rows.extend((names.len() as u32).to_le_bytes());
+            rows.extend((sector << 8).to_le_bytes());
+            rows.extend((data.len() as u32).to_le_bytes());
+            rows.extend(0u32.to_le_bytes());
+            names.extend(name.as_bytes());
+            names.push(0);
+            body.extend(*data);
+            body.resize(body.len().next_multiple_of(512), 0);
+        }
+        let mut out = b"7FPR".to_vec();
+        out.extend((files.len() as u32).to_le_bytes());
+        out.extend((names.len() as u32).to_le_bytes());
+        out.extend(0u32.to_le_bytes());
+        out.extend(rows);
+        out.extend(names);
+        out.resize(8 * 512, 0);
+        out.extend(body);
+        out
+    }
+
+    #[test]
+    fn an_empty_or_unnamed_file_in_a_rpf_leaves_the_others_alone() {
+        let dlc = rpf(&[("one.yft", GOOD), ("handling.meta", b""), ("two.yft", b""), ("my car.yft", GOOD)]);
+        for catalog in read(&[("pack/dlc.rpf", dlc)]) {
+            let catalog = catalog.unwrap();
+            assert_eq!(catalog.names(), ["one"]);
+            assert!(catalog.empty.iter().eq(["two"]) && catalog.unnamed.iter().eq(["my car"]));
+        }
+    }
+
+    #[test]
+    fn unusable_names_are_reported() {
+        let mut files = pack(GOOD);
+        for name in ["pack/three/my car.yft", "pack/three/my car_hi.yft", "pack/four/car.v2.yft", "pack/__MACOSX/._one.yft"] {
+            files.push((name, GOOD.to_vec()));
+        }
+        for catalog in read(&files) {
+            assert!(catalog.unwrap().unnamed.iter().eq(["car.v2", "my car"]));
+        }
+        for catalog in read(&[("pack/my car.yft", GOOD.to_vec())]) {
+            assert!(catalog.unwrap().names().is_empty());
         }
     }
 
