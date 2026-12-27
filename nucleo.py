@@ -248,8 +248,16 @@ class Garaje:
     def cambia(self, n, **opciones):
         c = self.coches[n]
         rehacer = any(k in opciones and opciones[k] != c[k] for k in ('base', 'llantas'))
-        self.montado = self.montado and all(c[k] == v for k, v in opciones.items())
+        nombre = opciones.get('nombre', c['nombre']) != c['nombre']
+        self.montado = self.montado and all(c[k] == v for k, v in opciones.items() if k != 'nombre')
         c.update(opciones)
+        if nombre and self.montado:     # el nombre solo esta en la lista: no hace falta convertir
+            try:
+                if n in (dentro := self._dentro()):
+                    self._lista(self.salida / RECURSO, dentro)
+                    self.puesto = False
+            except OSError:             # ya no esta la carpeta, o no se puede escribir
+                self.montado = False
         if rehacer:
             c.update(estado='pendiente', error='')
         self.guarda()
@@ -338,6 +346,15 @@ class Garaje:
             shutil.rmtree(taller, ignore_errors=True)
             self.guarda()
 
+    def _dentro(self):
+        """Los coches que lleva el recurso ya montado."""
+        modelos = re.findall(r"(?m)^    \['([^']+)'\]", (self.salida / RECURSO / 'coches.lua').read_text('utf-8'))
+        return [m[:-len(SUFIJO)] for m in modelos if m[:-len(SUFIJO)] in self.coches]
+
+    def _lista(self, recurso, dentro):
+        filas = ''.join(f"    [{lua(n + SUFIJO)}] = {lua(self.coches[n]['nombre'])},\n" for n in dentro)
+        escribe(recurso / 'coches.lua', '-- Cars in this resource: model = name. Written by MooConvert.\nreturn {\n' + filas + '}\n')
+
     def _monta(self, mods, dentro):
         nuevo, final = self.salida / (RECURSO + '.nuevo'), self.salida / RECURSO
         shutil.rmtree(nuevo, ignore_errors=True)
@@ -351,8 +368,7 @@ class Garaje:
         for f in (mods / 'stream' / 'rvr_generated').iterdir():
             if f.suffix.lower() != '.txt':
                 os.replace(f, nuevo / 'stream' / f.name)
-        filas = ''.join(f"    [{lua(n + SUFIJO)}] = {lua(self.coches[n]['nombre'])},\n" for n in dentro)
-        (nuevo / 'coches.lua').write_text('-- Cars in this resource: model = name. Written by MooConvert.\nreturn {\n' + filas + '}\n', 'utf-8', newline='\n')
+        self._lista(nuevo, dentro)
         (nuevo / 'fxmanifest.lua').write_text(MANIFIESTO.format(n=len(dentro)), 'utf-8', newline='\n')
         (nuevo / MARCA).write_text('Folder made by MooConvert: it is rebuilt from scratch every time.\n', 'utf-8')
         archivos = [f for f in (nuevo / 'stream').rglob('*') if f.is_file()]
@@ -431,8 +447,7 @@ class Garaje:
         shutil.rmtree(nuevo, ignore_errors=True)
         shutil.copytree(hecho, nuevo)
         cambia_carpeta(nuevo, destino)
-        modelos = re.findall(r"(?m)^    \['([^']+)'\]", (hecho / 'coches.lua').read_text('utf-8'))
-        dentro = [m[:-len(SUFIJO)] for m in modelos if m[:-len(SUFIJO)] in self.coches]
+        dentro = self._dentro()
         self._menu(dentro)
         pesos = [f.stat().st_size for f in (destino / 'stream').rglob('*') if f.is_file()]
         # con margen: los demas recursos tambien pueden repartir archivos
