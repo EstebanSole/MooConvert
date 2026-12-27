@@ -105,6 +105,37 @@ class Servidor(unittest.TestCase):
             self.garaje.pon_en_servidor()
         self.assertIn('set vimp_stream_max_total_mb 260\n', self.cfg.read_text())
 
+    def con_limites(self, **limites):
+        """Los mismos limites, mas pequenos, para no crear archivos de gigas."""
+        for nombre, mb in limites.items():
+            cosa = mock.patch.object(nucleo, nombre, mb << 20); cosa.start(); self.addCleanup(cosa.stop)
+
+    def mapa(self, mb):
+        self.cfg.write_text('ensure mapa\n'); self.recurso('mapa', lista=False)
+        with open(self.servidor / 'resources' / 'mapa' / 'stream' / 'm.zdr', 'wb') as f:
+            f.truncate(mb << 20)
+
+    def test_si_el_servidor_se_pasa_no_toca_nada(self):
+        self.con_limites(MAX_TOTAL=50); self.mapa(60)
+        with self.assertRaises(nucleo.Fallo) as e:
+            self.garaje.pon_en_servidor()
+        self.assertEqual(e.exception.clave, 'e_total')
+        self.assertFalse(self.destino.exists())
+        self.assertEqual(self.cfg.read_text(), 'ensure mapa\n')
+
+    def test_el_limite_no_pasa_del_maximo(self):
+        self.con_limites(MAX_TOTAL=100); self.mapa(60)
+        with mock.patch.dict(nucleo.SERIE, {'vimp_stream_max_total_mb': 10}):
+            self.garaje.pon_en_servidor()
+        self.assertIn('set vimp_stream_max_total_mb 100\n', self.cfg.read_text())
+
+    def test_un_archivo_demasiado_grande_no_se_pone(self):
+        self.con_limites(MAX_ARCHIVO=0)
+        with self.assertRaises(nucleo.Fallo) as e:
+            self.garaje.pon_en_servidor()
+        self.assertEqual((e.exception.clave, e.exception.datos), ('a_archivo', {'d': 'a.zft'}))
+        self.assertFalse(self.destino.exists())
+
 
 class Textos(unittest.TestCase):
     def test_todos_los_idiomas(self):
