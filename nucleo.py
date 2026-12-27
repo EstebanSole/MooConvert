@@ -1,6 +1,7 @@
 """Motor de MooConvert: de coche de GTA V (FiveM) a recurso para VI:MP. Sin ventana, para poder probarlo aparte."""
 import concurrent.futures as cf
 import hashlib, json, os, re, shutil, subprocess, sys, threading, zipfile
+from datetime import datetime
 from pathlib import Path
 
 from textos import t
@@ -82,6 +83,15 @@ def es_servidor(p):
 
 def es_juego(p):
     return all((Path(p) / f).is_file() for f in ('packs.rpf', 'levels.rpf', 'data.rpf'))
+
+
+def busca_recurso(raiz, nombre):
+    """La carpeta de un recurso, tambien dentro de [categorias], como la busca VI:MP."""
+    directo = raiz / nombre
+    if any((directo / f).is_file() for f in ('fxmanifest.lua', '__resource.lua')):
+        return directo
+    grupos = [d for d in raiz.iterdir() if d.name.startswith('[') and d.name.endswith(']') and d.is_dir()] if raiz.is_dir() else []
+    return next((r for d in grupos if (r := busca_recurso(d, nombre))), None)
 
 
 def resumen(p):
@@ -307,12 +317,22 @@ class Garaje:
             raise Fallo('e_cerrar')
         if not (self.servidor / 'server.cfg').is_file():
             raise Fallo('e_servidor')
+        self._lee_cfg()     # si no se puede leer, se dice antes de tocar nada
+
+    def _lee_cfg(self):
+        """VI:MP solo lee server.cfg en UTF-8: en otra codificacion lo ignora entero."""
+        try:
+            with open(self.servidor / 'server.cfg', encoding='utf-8', newline='') as f:
+                return f.read()
+        except UnicodeDecodeError:
+            raise Fallo('e_cfg')
 
     def _otros_con_lista(self):
         """Recursos encendidos que traen su propia lista de vehiculos: solo puede haber una."""
-        cfg = (self.servidor / 'server.cfg').read_text('utf-8', errors='replace')
-        activos = set(re.findall(r'(?mi)^\s*(?:ensure|start)\s+"?([\w\-\[\]]+)', cfg)) - {RECURSO}
-        return [a for a in sorted(activos) if next((self.servidor / 'resources' / a).glob(f'stream/**/{LISTA}'), None)]
+        lineas = re.findall(r"""(?mi)^[ \t]*(?:ensure|start|restart)[ \t]+(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"']+))""", self._lee_cfg())
+        activos = {''.join(x) for x in lineas} - {RECURSO}
+        carpetas = {a: busca_recurso(self.servidor / 'resources', a) for a in sorted(activos)}
+        return [a for a, d in carpetas.items() if d and next(d.glob(f'stream/**/{LISTA}'), None)]
 
     def _menu(self, coches):
         admin = self.servidor / 'resources' / 'nox-admin'
@@ -322,14 +342,15 @@ class Garaje:
 
     def _cfg(self, poner, hacen_falta={}):
         ruta = self.servidor / 'server.cfg'
-        with open(ruta, encoding='utf-8', newline='') as f:
-            texto = f.read()
-        linea = re.compile(rf'(?mi)^[ \t]*ensure[ \t]+"?{RECURSO}"?[ \t]*(?:\r?\n|\Z)')
+        texto = self._lee_cfg()
+        # VI:MP no mira lo que va detras del nombre: puede haber un comentario
+        linea = re.compile(rf"""(?mi)^[ \t]*(?:ensure|start|restart)[ \t]+(["']?){RECURSO}\1(?!\S)[^\r\n]*(?:\r?\n|\Z)""")
         antes, nl = texto, '\r\n' if '\r\n' in texto else '\n'
         final = lambda t: t + ('' if t.endswith('\n') or not t else nl)
         for ajuste, mb in hacen_falta.items():      # solo se suben, nunca se bajan
-            m = re.search(rf'(?mi)^[ \t]*setr?[ \t]+{ajuste}[ \t]+"?(\d+)"?', texto)
-            if mb <= (int(m[1]) if m else SERIE[ajuste]):
+            m = re.search(rf'(?mi)^[ \t]*setr?[ \t]+{ajuste}[ \t]+"?(\d+)"?[ \t]*([^\r\n]*)', texto)
+            # con algo detras del numero, aunque sea un comentario, VI:MP no lo acepta y usa el de serie
+            if mb <= (int(m[1]) if m and not m[2] else SERIE[ajuste]):
                 continue
             nuevo = f'set {ajuste} {mb}'
             texto = texto[:m.start()] + nuevo + texto[m.end():] if m else final(texto) + nuevo + nl
@@ -338,7 +359,8 @@ class Garaje:
         elif not poner:
             texto = linea.sub('', texto)
         if texto != antes:
-            shutil.copy2(ruta, self.datos / 'server.cfg.antes')
+            # una copia por cambio, para no perder nunca el original
+            shutil.copy2(ruta, self.datos / f'server.cfg.{datetime.now():%Y-%m-%d_%H%M%S_%f}.antes')
             escribe(ruta, texto)
 
     def pon_en_servidor(self):

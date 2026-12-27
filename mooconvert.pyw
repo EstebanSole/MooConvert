@@ -270,7 +270,8 @@ class Ventana(QWidget):
         self.hilo, self.mensaje = Hilo(), etiqueta('', 'gris', ajusta=True); self.mensaje.setStyleSheet(f'font-size: 14px; color: {GRIS};')
         self.b_abrir, self.b_fuerte = boton('', lambda: os.startfile(self.garaje.salida / nucleo.RECURSO), None), boton('', self.siguiente, 'fuerte')
         abajo = QHBoxLayout(); abajo.setContentsMargins(48, 18, 48, 22); abajo.setSpacing(26)
-        abajo.addWidget(self.mensaje, 1); abajo.addWidget(self.b_abrir); abajo.addWidget(self.b_fuerte)
+        self.b_reintentar = boton('', self.convierte)
+        abajo.addWidget(self.mensaje, 1); abajo.addWidget(self.b_reintentar); abajo.addWidget(self.b_abrir); abajo.addWidget(self.b_fuerte)
         self.abajo = QWidget(); self.abajo.setLayout(columna(self.hilo, abajo)); self.abajo.setMinimumHeight(88)
         self.setLayout(columna(fila(marca, None, self.b_idioma, self.b_ajustes, hueco=28, margen=(48, 28, 48, 18)), self.cuerpo, self.abajo))
 
@@ -281,7 +282,7 @@ class Ventana(QWidget):
 
     def textos(self):
         self.b_idioma.setText(textos.IDIOMAS[textos._idioma]); self.l_suelta.setText(t('suelta')); self.l_sub.setText(t('suelta_sub'))
-        self.b_carpeta.setText(t('carpeta')); self.b_archivo.setText(t('archivo')); self.b_anadir.setText(t('anadir')); self.b_abrir.setText(t('abrir'))
+        self.b_carpeta.setText(t('carpeta')); self.b_archivo.setText(t('archivo')); self.b_anadir.setText(t('anadir')); self.b_abrir.setText(t('abrir')); self.b_reintentar.setText(t('reintentar'))
         for f in self.filas.values():
             f.pinta()
         if self.cuerpo.currentWidget() is self.ajustes:
@@ -310,6 +311,8 @@ class Ventana(QWidget):
         self.paso = None if not n else self.convierte if not g.montado else None if g.puesto else self.pon
         self.b_fuerte.setText(t('convirtiendo') if self.ocupado == 'convierte' else t('poner') if g.montado else t('convertir'))
         self.b_fuerte.setVisible(bool(self.paso) and not en_ajustes); self.b_abrir.setVisible(g.montado and not en_ajustes and not self.ocupado)
+        # con el recurso ya montado, los que fallaron necesitan su propio boton
+        self.b_reintentar.setVisible(g.montado and not en_ajustes and not self.ocupado and any(c['estado'] == 'error' for c in g.coches.values()))
         for b in (self.b_fuerte, self.b_ajustes, self.b_anadir, self.b_carpeta, self.b_archivo):
             b.setEnabled(not self.ocupado)
 
