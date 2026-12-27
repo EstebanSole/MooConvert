@@ -1,0 +1,1094 @@
+//! Read loose assets and open GTA V RPF7 archives. No external unpacker.
+#[path = "body_kit.rs"]
+mod body_kit;
+use super::{err, safe, Result, LIMIT};
+use flate2::read::DeflateDecoder;
+use sevenz_rust2::{ArchiveReader, Password};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::{Cursor, Read, Seek, Write},
+    path::{Path, PathBuf},
+};
+
+const MAX_FILES: usize = 20_000;
+const MAX_ENGINE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_NESTED_ENTRIES: usize = 65_536;
+
+// Keep the original recordings and both GTA V routing tables together. These
+// are import sources only. They cannot be mounted as GTA VI sound records.
+const AUDIO_SUFFIXES: [&str; 4] = [".awc", "_npc.awc", "_game.dat151.rel", "_sounds.dat54.rel"];
+
+fn audio_source(name: &str) -> bool {
+    AUDIO_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
+}
+
+fn audio_key(model: &str, meta: Option<&&[u8]>) -> String {
+    let Some(doc) = meta.and_then(|data| std::str::from_utf8(data).ok())
+        .and_then(|text| roxmltree::Document::parse(text).ok()) else {
+        return model.to_ascii_lowercase();
+    };
+    let Some(row) = doc.descendants().find(|n| n.has_tag_name("Item") && n.children()
+        .any(|c| c.has_tag_name("modelName") && c.text().is_some_and(|s| s.trim().eq_ignore_ascii_case(model)))) else {
+        return model.to_ascii_lowercase();
+    };
+    row.children().find(|n| n.has_tag_name("audioNameHash"))
+        .and_then(|n| n.text())
+        .map(str::trim).filter(|s| safe(s) && !s.eq_ignore_ascii_case("null")).unwrap_or(model).to_ascii_lowercase()
+}
+
+fn asset(name: &str) -> bool {
+    [".yft", ".ytd", ".meta", ".gxt2"].iter().any(|s| name.ends_with(s))
+        || audio_source(name)
+}
+
+fn wanted(name: &str) -> bool {
+    asset(name) || name.ends_with(".rpf")
+}
+
+fn base(raw: &str) -> Result<String> {
+    if raw.starts_with(['/', '\\'])
+        || raw.contains(':')
+        || raw.split(['/', '\\']).any(|s| s == "..")
+    {
+        return Err("Unsafe archive path.".into());
+    }
+    Ok(raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase())
+}
+
+fn read_exact_size(reader: &mut dyn Read, size: u64) -> Result<Vec<u8>> {
+    if size == 0 || size > LIMIT {
+        return Err("Empty or oversized asset.".into());
+    }
+    let mut data = Vec::new();
+    reader.take(size + 1).read_to_end(&mut data).map_err(err)?;
+    if data.len() as u64 != size {
+        return Err("Unexpected archive entry length.".into());
+    }
+    Ok(data)
+}
+
+#[derive(Default)]
+struct Assets {
+    branch: Option<String>,
+    files: BTreeMap<String, Vec<u8>>,
+    attachments: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
+    // Names only. A nested archive can fail after publishing several entries.
+    inserted: Vec<(Option<String>, String)>,
+    size: u64,
+}
+impl Assets {
+    // Language archives commonly all contain a file named global.gxt2.
+    // Preserve their precedence without trusting the archive as a path.
+    fn add_asset(&mut self, container: &str, name: String, data: Vec<u8>) -> Result<()> {
+        if !safe(&name) {
+            return Ok(());
+        }
+        // Coches cifrados por su autor (FiveM Asset Escrow): se avisa, no se tocan.
+        if data.starts_with(b"FXAP") {
+            return Err("PROTEGIDO".into());
+        }
+        if audio_source(&name) {
+            let header: &[u8] = if name.ends_with(".awc") {
+                b"ADAT"
+            } else if name.ends_with(".dat151.rel") {
+                &[151, 0, 0, 0]
+            } else {
+                &[54, 0, 0, 0]
+            };
+            if !safe(&name) || !data.starts_with(header) || data.len() > MAX_ENGINE_BYTES
+                || self.files.contains_key(&name) {
+                return Ok(());
+            }
+        }
+        if name.ends_with(".gxt2") {
+            let lower = container.to_ascii_lowercase();
+            let rank = if lower.contains("american") || lower.contains("english") {
+                0
+            } else if lower.contains("lang/") || lower.ends_with("dlc.rpf") { 2 } else { 1 };
+            let file = format!("labels-{rank}-{:04}.gxt2", self.files.len());
+            return self.add(file, data);
+        }
+        self.add(name, data)
+    }
+
+    fn rollback(&mut self, checkpoint: usize) {
+        for (owner, name) in self.inserted.drain(checkpoint..) {
+            let files = match owner {
+                Some(key) => self.attachments.get_mut(&key).unwrap(),
+                None => &mut self.files,
+            };
+            if let Some(data) = files.remove(&name) {
+                self.size -= data.len() as u64;
+            }
+        }
+    }
+
+    fn add(&mut self, name: String, data: Vec<u8>) -> Result<()> {
+        self.size += data.len() as u64;
+        if self.size > LIMIT || self.inserted.len() >= MAX_FILES {
+            return Err("Too many extracted assets.".into());
+        }
+        if !safe(&name) || self.files.contains_key(&name) {
+            return Err(format!("Unsafe or duplicate asset name — {name}"));
+        }
+        self.inserted.push((None, name.clone()));
+        self.files.insert(name, data);
+        Ok(())
+    }
+
+    fn add_attachment(&mut self, base: &str, name: String, data: Vec<u8>) -> Result<()> {
+        self.size += data.len() as u64;
+        let count = self.inserted.len();
+        if self.size > LIMIT || count >= MAX_FILES {
+            return Err("Too many extracted assets.".into());
+        }
+        let parts = self.attachments.entry(base.to_owned()).or_default();
+        if !safe(base)
+            || !safe(&name)
+            || self.files.contains_key(&name)
+            || parts.contains_key(&name)
+        {
+            return Err(format!("Unsafe or duplicate asset name — {name}"));
+        }
+        self.inserted.push((Some(base.to_owned()), name.clone()));
+        parts.insert(name, data);
+        Ok(())
+    }
+}
+
+fn model(file: &str) -> Option<&str> {
+    let stem = file.strip_suffix(".yft")?;
+    Some(
+        stem.strip_suffix("_hi")
+            .or_else(|| stem.strip_suffix("_mid"))
+            .unwrap_or(stem),
+    )
+}
+
+fn extract_tag_texts(slice: &str, tag: &str, out: &mut BTreeSet<String>) {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let mut rest = slice;
+    while let Some(start) = rest.find(&open) {
+        let after_open = &rest[start + open.len()..];
+        let Some(end) = after_open.find(&close) else { break };
+        let value = after_open[..end].trim().to_ascii_lowercase();
+        if !value.is_empty() {
+            out.insert(value);
+        }
+        rest = &after_open[end + close.len()..];
+    }
+}
+
+fn parse_carcols_mod_names(bytes: &[u8]) -> BTreeSet<String> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut stripped = String::with_capacity(text.len());
+    let mut rest = text.trim_start_matches('\u{feff}');
+    while let Some(start) = rest.find("<!--") {
+        stripped.push_str(&rest[..start]);
+        if let Some(end) = rest[start + 4..].find("-->") {
+            rest = &rest[start + 4 + end + 3..];
+        } else {
+            rest = "";
+            break;
+        }
+    }
+    stripped.push_str(rest);
+
+    let mut out = BTreeSet::new();
+    for section in ["visibleMods", "linkMods"] {
+        let open = format!("<{section}>");
+        let close = format!("</{section}>");
+        let mut s = stripped.as_str();
+        while let Some(start) = s.find(&open) {
+            let after_open = &s[start + open.len()..];
+            let Some(end) = after_open.find(&close) else { break };
+            extract_tag_texts(&after_open[..end], "modelName", &mut out);
+            s = &after_open[end + close.len()..];
+        }
+    }
+    let mut s = stripped.as_str();
+    while let Some(start) = s.find("<linkedModels>") {
+        let after_open = &s[start + "<linkedModels>".len()..];
+        let Some(end) = after_open.find("</linkedModels>") else { break };
+        extract_tag_texts(&after_open[..end], "Item", &mut out);
+        s = &after_open[end + "</linkedModels>".len()..];
+    }
+    out
+}
+
+fn carcols_kit_parts(model: &str, variations: &[u8], carcols: &[u8]) -> BTreeSet<String> {
+    let mut kits = BTreeSet::new();
+    if let Ok(text) = std::str::from_utf8(variations) {
+        if let Ok(doc) = roxmltree::Document::parse(text) {
+            for item in doc.descendants().filter(|n| n.has_tag_name("Item")) {
+                let Some(m) = item
+                    .children()
+                    .find(|n| n.has_tag_name("modelName"))
+                    .and_then(|n| n.text())
+                else {
+                    continue;
+                };
+                if !m.trim().eq_ignore_ascii_case(model) {
+                    continue;
+                }
+                if let Some(knode) = item.children().find(|n| n.has_tag_name("kits")) {
+                    for k in knode.descendants().filter(|n| n.has_tag_name("Item")) {
+                        if let Some(t) = k.text().map(str::trim).filter(|t| !t.is_empty()) {
+                            kits.insert(t.to_ascii_lowercase());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if kits.is_empty() {
+        return BTreeSet::new();
+    }
+    let mut out = BTreeSet::new();
+    let Ok(text) = std::str::from_utf8(carcols) else {
+        return out;
+    };
+    let Ok(doc) = roxmltree::Document::parse(text) else {
+        return out;
+    };
+    for kit in doc.descendants().filter(|n| n.has_tag_name("Item")) {
+        let Some(kname) = kit
+            .children()
+            .find(|n| n.has_tag_name("kitName"))
+            .and_then(|n| n.text())
+            .map(|s| s.trim().to_ascii_lowercase())
+        else {
+            continue;
+        };
+        if !kits.is_empty() && !kits.contains(&kname) {
+            continue;
+        }
+        for section in ["visibleMods", "linkMods"] {
+            if let Some(sec) = kit.children().find(|n| n.has_tag_name(section)) {
+                for node in sec.descendants() {
+                    if node.has_tag_name("modelName") || node.parent().is_some_and(|p| p.has_tag_name("linkedModels")) && node.has_tag_name("Item") {
+                        if let Some(t) = node.text().map(str::trim).filter(|t| !t.is_empty()) {
+                            out.insert(t.to_ascii_lowercase());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+// Scope identical metadata names to their source folder or top-level DLC.
+// Archive paths are only keys here, never filesystem destinations.
+#[derive(Default)]
+struct Package {
+    groups: BTreeMap<String, Assets>,
+    models: BTreeMap<String, String>,
+    mod_parts: BTreeSet<String>,
+}
+
+impl Package {
+    fn index(&mut self) -> Result<()> {
+        for (scope, assets) in &self.groups {
+            for name in assets.files.keys().filter_map(|f| model(f)) {
+                if !safe(name) {
+                    return Err("Invalid model name.".into());
+                }
+                if let Some(other) = self.models.insert(name.into(), scope.clone()) {
+                    if other != *scope {
+                        return Err(format!(
+                            "Multiple versions of {name} found in different folders."
+                        ));
+                    }
+                }
+            }
+        }
+        if self.models.len() > 1 {
+            let mut mod_names = BTreeSet::new();
+            for group in self.groups.values() {
+                if let Some(bytes) = group.files.get("carcols.meta") {
+                    mod_names.extend(parse_carcols_mod_names(bytes));
+                }
+            }
+            if !mod_names.is_empty() {
+                for name in self.models.keys().cloned().collect::<Vec<_>>() {
+                    if mod_names.contains(&name) {
+                        self.models.remove(&name);
+                        self.mod_parts.insert(name);
+                    }
+                }
+            }
+        }
+        self.keep_loose_props();
+        // Associate data/ with its sibling stream/ using the nearest common
+        // ancestor. A folder outside all vehicle branches is shared.
+        let scopes: BTreeSet<_> = self.models.values().cloned().collect();
+        let mut branches = BTreeSet::new();
+        for scope in &scopes {
+            branches.insert(scope.as_str());
+            let mut parent = scope.as_str();
+            while let Some((prefix, _)) = parent.rsplit_once('/') {
+                if !branches.insert(prefix) {
+                    break;
+                }
+                parent = prefix;
+            }
+        }
+        for (folder, group) in &mut self.groups {
+            if scopes.contains(folder) {
+                continue;
+            }
+            let mut prefix = folder.as_str();
+            while !prefix.is_empty() && !branches.contains(prefix) {
+                prefix = prefix.rsplit_once('/').map_or("", |(dir, _)| dir);
+            }
+            if !prefix.is_empty() {
+                group.branch = Some(prefix.to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    /// Some cars ship loose props, such as air fresheners, beside their body. A model is one of these when a car in the
+    /// same folder is in vehicles.meta, the model is not, and it has no textures or high detail file of its own.
+    fn keep_loose_props(&mut self) {
+        let mut declared = BTreeSet::new();
+        for bytes in self.groups.values().filter_map(|g| g.files.get("vehicles.meta")) {
+            extract_tag_texts(&String::from_utf8_lossy(bytes), "modelName", &mut declared);
+        }
+        let cars: BTreeSet<_> = self.models.iter()
+            .filter(|(name, _)| declared.contains(*name))
+            .map(|(_, scope)| scope.clone()).collect();
+        let props: Vec<_> = self.models.iter()
+            .filter(|(name, scope)| {
+                let files = &self.groups[*scope].files;
+                cars.contains(*scope) && !declared.contains(*name)
+                    && ![".ytd", "+hi.ytd", "_hi.yft"].iter().any(|end| files.contains_key(&format!("{name}{end}")))
+            })
+            .map(|(name, _)| name.clone()).collect();
+        for name in props {
+            self.models.remove(&name);
+            self.mod_parts.insert(name);
+        }
+    }
+
+    fn files(&self, name: &str) -> Result<BTreeMap<&str, &[u8]>> {
+        let scope = self.models.get(name).ok_or("Unknown vehicle selection.")?;
+        let mut files = BTreeMap::new();
+        let mut attachments = Vec::new();
+        let mut metas: BTreeMap<&str, Vec<&[u8]>> = BTreeMap::new();
+        for (folder, group) in &self.groups {
+            // Include shared data folders and tuning-only folders, but never take a sibling vehicle's metadata.
+            if folder != scope
+                && group
+                    .files
+                    .keys()
+                    .filter_map(|f| model(f))
+                    .any(|m| !self.mod_parts.contains(m))
+            {
+                continue;
+            }
+            if let Some(branch) = &group.branch {
+                if scope != branch
+                    && !scope
+                        .strip_prefix(branch)
+                        .is_some_and(|s| s.starts_with('/'))
+                {
+                    continue;
+                }
+            }
+            attachments.extend(&group.attachments);
+            for (file, bytes) in &group.files {
+                if model(file).is_some_and(|owner| owner != name && !self.mod_parts.contains(owner)) {
+                    continue;
+                }
+                if let Some(stem) = file.strip_suffix(".ytd") {
+                    let owner = stem.strip_suffix("+hi").unwrap_or(stem);
+                    if owner != name && self.models.contains_key(owner) {
+                        continue;
+                    }
+                }
+                if folder != scope && self.groups[scope].files.contains_key(file) {
+                    continue;
+                }
+                if file.ends_with(".meta") {
+                    metas.entry(file.as_str()).or_default().push(bytes.as_slice());
+                    continue;
+                }
+                if (file.ends_with(".gxt2") || audio_source(file)) && files.contains_key(file.as_str()) {
+                    continue;
+                }
+                if files.insert(file.as_str(), bytes.as_slice()).is_some() {
+                    return Err(format!("Ambiguous shared asset: {file}"));
+                }
+            }
+        }
+        for (file, options) in &metas {
+            if let Some(one) = own_meta(options, &[name.to_owned()]) {
+                files.insert(file, one);
+            }
+        }
+        if let Some(options) = metas.get("carcols.meta").filter(|o| o.len() > 1) {
+            let kits = files.get("carvariations.meta").map(|v| kit_names(name, v)).unwrap_or_default();
+            files.remove("carcols.meta");
+            if let Some(one) = own_meta(options, &kits) {
+                files.insert("carcols.meta", one);
+            }
+        }
+        if files.keys().any(|file| audio_source(file)) {
+            let key = audio_key(name, files.get("vehicles.meta"));
+            files.retain(|file, _| !audio_source(file) ||
+                file.strip_prefix(&key).is_some_and(|suffix| AUDIO_SUFFIXES.contains(&suffix)));
+        }
+        if !attachments.is_empty() {
+            let variations = files.get("carvariations.meta").copied().unwrap_or_default();
+            let carcols = files.get("carcols.meta").copied().unwrap_or_default();
+            let declared = body_kit::body_parts(name, variations, carcols);
+            let kit_parts = carcols_kit_parts(name, variations, carcols);
+            for (owner, parts) in attachments {
+                for (file, bytes) in parts {
+                    let stem = file.strip_suffix(".yft").unwrap_or(file);
+                    if owner != name && !declared.values().any(|part| part == file) && !kit_parts.contains(stem) {
+                        continue;
+                    }
+                    if files.insert(file.as_str(), bytes.as_slice()).is_some() {
+                        return Err(format!("Ambiguous shared asset: {file}"));
+                    }
+                }
+            }
+        }
+        Ok(files)
+    }
+}
+
+// Each ZIP has its own DLC precedence, tuning parts and shared metadata.
+// Selection and publication limits still apply to the entire drop.
+#[derive(Default)]
+pub(super) struct Catalog {
+    packages: Vec<Package>,
+    models: BTreeMap<String, usize>,
+}
+
+impl Catalog {
+    fn add(&mut self, package: Package) -> Result<()> {
+        if package.models.is_empty() {
+            return Ok(());
+        }
+        for name in package.models.keys() {
+            if self.models.insert(name.clone(), self.packages.len()).is_some() {
+                return Err(format!("Multiple versions of {name} found in different archives."));
+            }
+        }
+        self.packages.push(package);
+        Ok(())
+    }
+
+    pub(super) fn names(&self) -> Vec<String> {
+        self.models.keys().cloned().collect()
+    }
+
+    fn files(&self, name: &str) -> Result<BTreeMap<&str, &[u8]>> {
+        let index = self.models.get(name).ok_or("Unknown vehicle selection.")?;
+        self.packages[*index].files(name)
+    }
+
+    pub(super) fn publish(self, library: &Path, selected: Vec<String>) -> Result<Vec<String>> {
+        let mut unique = BTreeSet::new();
+        let mut remaining = LIMIT;
+        let mut plans = Vec::new();
+        let mut remaining_files = MAX_FILES;
+        for name in &selected {
+            if !self.models.contains_key(name) || !unique.insert(name) {
+                return Err("Invalid vehicle selection.".into());
+            }
+            if library.join(name).exists() {
+                return Err(format!("{name} is already in Imports."));
+            }
+            let files = self.files(name)?;
+            remaining_files = remaining_files
+                .checked_sub(files.len())
+                .ok_or("Too many output files. Import fewer vehicles at a time.")?;
+            for bytes in files.values() {
+                remaining = remaining
+                    .checked_sub(bytes.len() as u64)
+                    .ok_or("Selected vehicles exceed 1 GiB. Import fewer at a time.")?;
+            }
+            plans.push(files);
+        }
+        if selected.is_empty() {
+            return Ok(selected);
+        }
+        fs::create_dir_all(library).map_err(err)?;
+        let stage = tempfile::tempdir_in(library).map_err(err)?;
+        for (name, files) in selected.iter().zip(plans) {
+            let dir = stage.path().join(name);
+            fs::create_dir(&dir).map_err(err)?;
+            for (file, bytes) in files {
+                fs::File::create_new(dir.join(file))
+                    .map_err(err)?
+                    .write_all(bytes)
+                    .map_err(err)?;
+            }
+        }
+        for (i, name) in selected.iter().enumerate() {
+            if let Err(e) = fs::rename(stage.path().join(name), library.join(name)) {
+                for previous in &selected[..i] {
+                    fs::rename(library.join(previous), stage.path().join(previous)).map_err(err)?;
+                }
+                return Err(err(e));
+            }
+        }
+        Ok(selected)
+    }
+}
+
+// A bad payload can be skipped. Path, duplicate and budget violations must
+// still stop the whole import, even if another vehicle has already been found.
+#[derive(Debug)]
+enum RpfError {
+    Unreadable(String),
+    Fatal(String),
+}
+
+impl From<&str> for RpfError {
+    fn from(message: &str) -> Self {
+        Self::Unreadable(message.into())
+    }
+}
+
+#[derive(Default)]
+struct Sources {
+    loose: Package,
+    addons: Package,
+}
+
+#[derive(Default)]
+struct Import {
+    sources: Sources,
+    catalog: Catalog,
+    entries: usize,
+    packed: Assets,
+    packed_bytes: u64,
+    outer_bytes: u64,
+    expanded: u64,
+    records: usize,
+    has_map: bool,
+    first_unreadable: Option<String>,
+}
+impl Import {
+    fn skip(&mut self, name: &str, reason: impl std::fmt::Display) {
+        self.first_unreadable
+            .get_or_insert_with(|| format!("{name} — {reason}"));
+    }
+
+    fn select(&mut self, raw: &str, size: u64) -> Result<Option<String>> {
+        let name = base(raw)?;
+        self.has_map |= name.ends_with(".ymap");
+        if (!wanted(&name) && !name.ends_with(".zip"))
+            || (audio_source(&name) && (size == 0 || size > MAX_ENGINE_BYTES as u64)) {
+            return Ok(None);
+        }
+        if size > LIMIT - self.outer_bytes {
+            return Err("Selected archive files exceed 1 GiB.".into());
+        }
+        self.outer_bytes += size;
+        Ok(Some(name))
+    }
+
+    fn entry(&mut self, raw: &str, size: u64, reader: &mut dyn Read) -> Result<()> {
+        let Some(name) = self.select(raw, size)? else {
+            return Ok(());
+        };
+        let data = read_exact_size(reader, size)?;
+        self.ingest(raw, name, data)
+    }
+
+    fn ingest(&mut self, raw: &str, name: String, data: Vec<u8>) -> Result<()> {
+        if name.ends_with(".zip") {
+            let zip = match zip::ZipArchive::new(Cursor::new(data)) {
+                Ok(zip) => zip,
+                Err(e) => {
+                    self.skip(raw, e);
+                    return Ok(());
+                }
+            };
+            // Only isolate the files. Never reset expansion or entry counters.
+            let outer = std::mem::take(&mut self.sources);
+            read_zip(zip, self, true).map_err(|e| format!("{raw} — {e}"))?;
+            let inner = std::mem::replace(&mut self.sources, outer);
+            return self.catalog.add(inner.index()?);
+        }
+        if name.ends_with(".rpf") {
+            // Discard partial results from a failed DLC without refunding its
+            // entries or expanded bytes against the archive-wide limits.
+            let result = self.rpf_named(&data, 0, &name);
+            let packed = std::mem::take(&mut self.packed);
+            match result {
+                Ok(()) => {}
+                Err(RpfError::Unreadable(reason)) => {
+                    self.skip(raw, reason);
+                    return Ok(());
+                }
+                Err(RpfError::Fatal(reason)) => return Err(format!("{raw} — {reason}")),
+            }
+            if self
+                .sources
+                .addons
+                .groups
+                .insert(raw.replace('\\', "/").to_ascii_lowercase(), packed)
+                .is_some()
+            {
+                return Err("Duplicate RPF path.".into());
+            }
+            Ok(())
+        } else {
+            let folder = raw.rsplit_once(['/', '\\']).map_or("", |(dir, _)| dir);
+            self.sources
+                .loose
+                .groups
+                .entry(folder.replace('\\', "/").to_ascii_lowercase())
+                .or_default()
+                .add_asset(raw, name, data)
+        }
+    }
+
+    #[cfg(test)]
+    fn rpf(&mut self, data: &[u8], depth: usize) -> std::result::Result<(), RpfError> {
+        self.rpf_named(data, depth, "")
+    }
+
+    fn rpf_named(&mut self, data: &[u8], depth: usize, container: &str) -> std::result::Result<(), RpfError> {
+        use RpfError::{Fatal, Unreadable};
+        if depth > 6 {
+            return Err(Fatal("Too many nested RPF archives.".into()));
+        }
+        if data.len() < 16 || &data[..4] != b"7FPR" {
+            return Err("Expected a GTA V RPF7 archive.".into());
+        }
+        if !matches!(word(data, 12), 0 | 0x4e45504f) {
+            return Err("Only unencrypted RPF7 add-ons are supported.".into());
+        }
+        let count = word(data, 4) as usize;
+        if count > MAX_NESTED_ENTRIES - self.records {
+            return Err(Fatal("RPF entry limit exceeded.".into()));
+        }
+        self.records += count;
+        let end = 16 + 16 * count;
+        let names_end = end + word(data, 8) as usize;
+        let names = data.get(end..names_end).ok_or("Truncated RPF directory.")?;
+        let start = self.packed.inserted.len();
+        let mut skipped = None;
+        for row in data[16..end].chunks_exact(16) {
+            let flags = word(row, 4);
+            if flags == 0x7fffff00 {
+                continue;
+            }
+            let at = (word(row, 0) & 0xffff) as usize;
+            let tail = names.get(at..).ok_or("Invalid RPF name offset.")?;
+            let len = tail
+                .iter()
+                .take(1024)
+                .position(|&b| b == 0)
+                .ok_or("Invalid RPF name.")?;
+            let name = base(&String::from_utf8_lossy(&tail[..len])).map_err(Fatal)?;
+            self.has_map |= name.ends_with(".ymap");
+            if !wanted(&name) {
+                continue;
+            }
+            let checkpoint = self.packed.inserted.len();
+            let had_map = self.has_map;
+            match self.rpf_entry(data, row, names_end, depth, container, &name) {
+                Ok(()) => {}
+                Err(Unreadable(reason)) if name.ends_with(".rpf") => {
+                    // Keep the sibling archives, never a partial child. The import-wide
+                    // record, expansion and payload budgets remain charged.
+                    self.packed.rollback(checkpoint);
+                    self.has_map = had_map;
+                    skipped.get_or_insert_with(|| format!("{name} — {reason}"));
+                }
+                Err(Fatal(reason)) if name.ends_with(".rpf") => {
+                    return Err(Fatal(format!("{name} — {reason}")));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if let Some(reason) = skipped {
+            if self.packed.inserted.len() == start {
+                return Err(Unreadable(reason));
+            }
+            // Surface the failure if no usable model was found anywhere.
+            self.skip(container, reason);
+        }
+        Ok(())
+    }
+
+    fn rpf_entry(
+        &mut self,
+        data: &[u8],
+        row: &[u8],
+        names_end: usize,
+        depth: usize,
+        container: &str,
+        name: &str,
+    ) -> std::result::Result<(), RpfError> {
+        use RpfError::{Fatal, Unreadable};
+        let flags = word(row, 4);
+        let resource = flags & 0x80000000 != 0;
+        let offset = ((flags >> 8) & 0x7fffff) as usize * 512;
+        if offset < names_end {
+            return Err("RPF entry overlaps its directory.".into());
+        }
+        let stored = (word(row, 0) >> 16 | (flags & 255) << 16) as usize;
+        let mut size = stored;
+        let sys = word(row, 8);
+        let gfx = word(row, 12);
+        // A DLC may mix usable models with unsupported optional sound banks.
+        let audio = audio_source(name);
+        if audio && (resource || gfx != 0 || sys == 0 || sys as usize > MAX_ENGINE_BYTES) {
+            return Ok(());
+        }
+        if !resource {
+            if gfx != 0 {
+                return Err(Unreadable(format!(
+                    "Encrypted RPF entry {name} is unsupported."
+                )));
+            }
+            if stored == 0 {
+                size = sys as usize
+            }
+        } else if stored == 0xffffff {
+            // Large resources repurpose four RSC7 header bytes for the true length.
+            let h = data
+                .get(offset..offset + 16)
+                .ok_or("Missing large resource header.")?;
+            size = u32::from_le_bytes([h[7], h[14], h[5], h[2]]) as usize;
+        }
+        if audio && data.get(offset..offset + size).is_none() {
+            return Ok(());
+        }
+        let raw = data
+            .get(offset..offset + size)
+            .ok_or_else(|| Unreadable(format!("Truncated RPF entry {name}")))?;
+        if raw.is_empty() {
+            return Err(Unreadable(format!("Empty RPF entry {name}")));
+        }
+        let decoded;
+        let bytes = if !resource && stored != 0 {
+            if u64::from(sys) > LIMIT - self.expanded {
+                return Err(Fatal("RPF expansion exceeds 1 GiB.".into()));
+            }
+            self.expanded += u64::from(sys);
+            decoded = match read_exact_size(&mut DeflateDecoder::new(raw), sys.into()) {
+                Ok(bytes) => bytes,
+                Err(_) if audio => return Ok(()),
+                Err(e) => return Err(Unreadable(e)),
+            };
+            &decoded[..]
+        } else {
+            raw
+        };
+        if name.ends_with(".rpf") {
+            self.rpf_named(bytes, depth + 1, name)?;
+        } else {
+            if bytes.len() as u64 > LIMIT - self.packed_bytes {
+                return Err(Fatal("RPF output exceeds 1 GiB.".into()));
+            }
+            self.packed_bytes += bytes.len() as u64;
+            let mut payload = bytes.to_vec();
+            if resource {
+                if size < 16 {
+                    return Err(Unreadable(format!("Truncated resource {name}")));
+                }
+                let version = ((sys >> 28) << 4) | (gfx >> 28);
+                payload[..4].copy_from_slice(b"RSC7");
+                payload[4..8].copy_from_slice(&version.to_le_bytes());
+                payload[8..12].copy_from_slice(&sys.to_le_bytes());
+                payload[12..16].copy_from_slice(&gfx.to_le_bytes());
+            }
+            if let Some(owner) = container.strip_suffix("_mods.rpf") {
+                self.packed.add_attachment(owner, name.to_owned(), payload).map_err(Fatal)?;
+            } else {
+                self.packed.add_asset(container, name.to_owned(), payload).map_err(Fatal)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<Catalog> {
+        self.catalog.add(self.sources.index()?)?;
+        if self.catalog.models.is_empty() {
+            if let Some(reason) = self.first_unreadable {
+                return Err(reason);
+            }
+            if self.has_map {
+                return Err("This archive contains map placements (.ymap) but no vehicle model (.yft). Workshop can only import drivable vehicles.".into());
+            }
+            return Err("No GTA V vehicle YFT was found in this archive.".into());
+        }
+        Ok(self.catalog)
+    }
+}
+
+impl Sources {
+    fn index(mut self) -> Result<Package> {
+        self.addons.index()?;
+        if !self.addons.models.is_empty() {
+            return Ok(self.addons);
+        }
+        // A loose base still owns the shell kept in a top-level `<base>_mods.rpf`.
+        for (folder, assets) in std::mem::take(&mut self.addons.groups) {
+            let group = self.loose.groups.entry(folder).or_default();
+            for (base, parts) in assets.attachments {
+                for (name, data) in parts {
+                    group.add_attachment(&base, name, data)?;
+                }
+            }
+        }
+        self.loose.index()?;
+        Ok(self.loose)
+    }
+}
+
+fn word(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+}
+
+fn read_zip<R: Read + Seek>(
+    mut zip: zip::ZipArchive<R>,
+    job: &mut Import,
+    nested: bool,
+) -> Result<()> {
+    if zip.len() > MAX_FILES - job.entries {
+        return Err("Too many ZIP entries.".into());
+    }
+    job.entries += zip.len();
+    for i in 0..zip.len() {
+        // Check paths, link types and sizes before opening a decoder.
+        let raw = zip
+            .name_for_index(i)
+            .ok_or("Missing ZIP entry name.")?
+            .to_owned();
+        let entry = match zip.by_index_raw(i) {
+            Ok(entry) => entry,
+            Err(e) => {
+                base(&raw)?;
+                job.skip(&raw, e);
+                continue;
+            }
+        };
+        if entry.is_symlink() {
+            return Err("Archive links are unsupported.".into());
+        }
+        if entry.is_dir() {
+            continue;
+        }
+        let size = entry.size();
+        drop(entry);
+        if nested && base(&raw)?.ends_with(".zip") {
+            job.skip(&raw, "Only one level of nested ZIP files is supported.");
+            continue;
+        }
+        let Some(name) = job.select(&raw, size)? else {
+            continue;
+        };
+        let data = zip
+            .by_index(i)
+            .map_err(err)
+            .and_then(|mut entry| read_exact_size(&mut entry, size));
+        match data {
+            Ok(data) => job.ingest(&raw, name, data)?,
+            Err(reason) => job.skip(&raw, reason),
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn inspect(path: &Path) -> Result<Catalog> {
+    let file = fs::File::open(path).map_err(err)?;
+    if file.metadata().map_err(err)?.len() > LIMIT {
+        return Err("Archive exceeds 1 GiB.".into());
+    }
+    let mut job = Import::default();
+    match path
+        .extension()
+        .and_then(|x| x.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "zip" => read_zip(zip::ZipArchive::new(file).map_err(err)?, &mut job, false)?,
+        "7z" => {
+            let mut reader =
+                ArchiveReader::new_with_memory_limit(file, Password::empty(), 256 * 1024)
+                    .map_err(err)?;
+            let entries = &reader.archive().files;
+            if entries.len() > MAX_FILES
+                || entries
+                    .iter()
+                    .try_fold(0u64, |n, e| n.checked_add(e.size()))
+                    .is_none_or(|n| n > LIMIT)
+            {
+                return Err("7z exceeds 4096 entries or 1 GiB unpacked.".into());
+            }
+            job.entries = entries.len();
+            reader
+                .for_each_entries(|e, input| {
+                    if !e.is_directory() {
+                        job.entry(e.name(), e.size(), input)
+                            .map_err(|s| sevenz_rust2::Error::Other(s.into()))?;
+                    }
+                    Ok(true)
+                })
+                .map_err(err)?;
+        }
+        "rar" => {
+            // Read selected entries in memory. Never let UnRAR write archive paths.
+            let mut reader = unrar::Archive::new(path)
+                .open_for_processing()
+                .map_err(err)?;
+            if !matches!(reader.volume_info(), unrar::VolumeInfo::None) {
+                return Err("Multi-part RAR archives are unsupported.".into());
+            }
+            if reader.has_encrypted_headers() {
+                return Err("Password-protected RAR archives are unsupported.".into());
+            }
+            let mut total = 0;
+            while let Some(file) = reader.read_header().map_err(err)? {
+                let header = file.entry();
+                job.entries += 1;
+                let size = header.unpacked_size;
+                if job.entries > MAX_FILES || size > LIMIT - total {
+                    return Err("RAR exceeds 4096 entries or 1 GiB unpacked.".into());
+                }
+                total += size;
+                if header.is_encrypted() || header.is_split() {
+                    return Err("Password-protected or split RAR entries are unsupported.".into());
+                }
+                let raw = header.filename.to_string_lossy().into_owned();
+                if header.is_directory() {
+                    base(&raw)?;
+                    reader = file.skip().map_err(err)?;
+                    continue;
+                }
+                let Some(name) = job.select(&raw, size)? else {
+                    reader = file.skip().map_err(err)?;
+                    continue;
+                };
+                let (data, next) = file.read().map_err(err)?;
+                if data.is_empty() || data.len() as u64 != size {
+                    return Err(format!("Empty or truncated RAR entry — {name}"));
+                }
+                job.ingest(&raw, name, data)?;
+                reader = next;
+            }
+        }
+        _ => return Err("Choose a ZIP, 7z or RAR vehicle archive.".into()),
+    }
+    job.finish()
+}
+
+fn is_archive(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|x| x.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "zip" | "7z" | "rar"
+    )
+}
+
+fn collect_path(
+    path: &Path,
+    label: &str,
+    depth: usize,
+    walked: &mut usize,
+    job: &mut Import,
+) -> Result<()> {
+    if depth > 16 {
+        return Err("Folder nesting is too deep.".into());
+    }
+    let meta = fs::symlink_metadata(path).map_err(err)?;
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    if meta.is_file() {
+        *walked += 1;
+        if *walked > MAX_FILES * 4 {
+            return Err("Too many files selected.".into());
+        }
+        let lower = label.to_ascii_lowercase();
+        if !asset(&lower) && !lower.ends_with(".rpf") && !lower.ends_with(".ymap") {
+            return Ok(());
+        }
+        let mut file = fs::File::open(path).map_err(err)?;
+        return job.entry(label, meta.len(), &mut file);
+    }
+    if meta.is_dir() {
+        for entry in fs::read_dir(path).map_err(err)? {
+            let entry = entry.map_err(err)?;
+            let name = entry.file_name();
+            let name = name.to_str().ok_or("Invalid file name.")?;
+            let child = if label.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{label}/{name}")
+            };
+            collect_path(&entry.path(), &child, depth + 1, walked, job)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn inspect_paths(paths: &[PathBuf]) -> Result<Catalog> {
+    if paths.is_empty() {
+        return Err("No files selected.".into());
+    }
+    if paths.len() == 1 && paths[0].is_file() && is_archive(&paths[0]) {
+        return inspect(&paths[0]);
+    }
+    if paths.iter().any(|p| p.is_file() && is_archive(p)) {
+        return Err("Drop one ZIP, 7z or RAR archive at a time.".into());
+    }
+    let mut job = Import::default();
+    let mut walked = 0;
+    for path in paths {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("Invalid file name.")?;
+        collect_path(path, name, 0, &mut walked, &mut job)?;
+    }
+    job.finish()
+}
+
+
+/// Con un solo candidato vale ese; con varios, el que nombra al coche (o a sus kits).
+fn own_meta<'a>(options: &[&'a [u8]], names: &[String]) -> Option<&'a [u8]> {
+    if let [one] = options {
+        return Some(one);
+    }
+    options.iter().copied().find(|bytes| {
+        let text: String = String::from_utf8_lossy(bytes).to_ascii_lowercase().split_whitespace().collect();
+        names.iter().any(|n| text.contains(&format!(">{}<", n.to_ascii_lowercase())))
+    })
+}
+
+fn kit_names(model: &str, variations: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(variations);
+    let Ok(doc) = roxmltree::Document::parse(text.trim_start_matches('\u{feff}')) else { return vec![] };
+    doc.descendants()
+        .filter(|n| n.has_tag_name("Item") && n.children().any(|c| c.has_tag_name("modelName")
+            && c.text().is_some_and(|t| t.trim().eq_ignore_ascii_case(model))))
+        .flat_map(|n| n.children().filter(|c| c.has_tag_name("kits")).collect::<Vec<_>>())
+        .flat_map(|k| k.descendants().filter(|c| c.has_tag_name("Item")).collect::<Vec<_>>())
+        .filter_map(|c| c.text().map(|t| t.trim().to_owned()))
+        .filter(|t| !t.is_empty())
+        .collect()
+}

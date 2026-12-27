@@ -1,0 +1,39 @@
+MooConvert - Licencia de uso
+Copyright (c) 2026 nox. Todos los derechos reservados.
+
+1. Puedes descargar y usar MooConvert gratis, tambien en servidores que ganen dinero.
+   Lo que conviertas con el es tuyo en lo que toca a MooConvert; los coches siguen
+   siendo de sus autores.
+2. No puedes modificar MooConvert, publicar versiones modificadas, venderlo ni volver
+   a subirlo a otro sitio sin permiso escrito del autor. Para compartirlo, enlaza su
+   pagina oficial.
+3. El codigo esta publicado para que cualquiera pueda leerlo y construir el programa
+   tal cual. Eso no da permiso para modificarlo.
+4. Excepciones: el software de terceros conserva su propia licencia
+   (LICENCIAS-DE-TERCEROS.txt) y nada de lo anterior la limita. En concreto, puedes
+   cambiar las bibliotecas Qt / PySide6 por otra version, volver a construir el
+   programa con ellas y hacer la ingenieria inversa necesaria para depurar ese cambio,
+   como pide la LGPLv3. Tampoco se limita lo que permiten los terminos de GitHub.
+5. Se entrega tal cual, sin garantias de ningun tipo. El autor no responde de los
+   danos que pueda causar su uso, hasta donde lo permita la ley.
+
+------------------------------------------------------------------------------
+
+MooConvert - Licence (English translation; the Spanish text prevails)
+Copyright (c) 2026 nox. All rights reserved.
+
+1. You may download and use MooConvert free of charge, including on servers that make
+   money. MooConvert claims no rights over what you convert; cars still belong to
+   their authors.
+2. You may not modify MooConvert, publish modified versions, sell it or re-upload it
+   elsewhere without the author's written permission. To share it, link to its
+   official page.
+3. The source is published so that anyone can read it and build the program as is.
+   That does not grant permission to modify it.
+4. Exceptions: third-party software keeps its own licence (LICENCIAS-DE-TERCEROS.txt)
+   and nothing above limits it. In particular, you may replace the Qt / PySide6
+   libraries with another version, rebuild the program with them and do the reverse
+   engineering needed to debug that change, as the LGPLv3 requires. Nor does this
+   limit what the GitHub terms of service allow.
+5. Provided as is, without warranty of any kind. The author is not liable for damages
+   arising from its use, to the extent the law allows.

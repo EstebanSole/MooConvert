@@ -1,0 +1,10 @@
+obra/
+MooConvert-archivos/
+__pycache__/
+*.exe
+*.yft
+*.ytd
+*.zft
+*.zdr
+*.zmt
+*.rpf

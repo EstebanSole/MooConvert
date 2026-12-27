@@ -1,0 +1,10 @@
+VSVersionInfo(
+  ffi=FixedFileInfo(filevers=(1, 0, 0, 0), prodvers=(1, 0, 0, 0)),
+  kids=[
+    StringFileInfo([StringTable('0c0a04b0', [
+      StringStruct('FileDescription', 'MooConvert: coches de FiveM para VI:MP'),
+      StringStruct('FileVersion', '1.0.0'), StringStruct('ProductName', 'MooConvert'), StringStruct('ProductVersion', '1.0.0'),
+      StringStruct('OriginalFilename', 'MooConvert.exe'), StringStruct('LegalCopyright', '(c) 2026 nox. Uso gratuito; no se permite modificarlo.')])]),
+    VarFileInfo([VarStruct('Translation', [0x0c0a, 1200])])
+  ]
+)
