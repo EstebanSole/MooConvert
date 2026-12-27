@@ -1,5 +1,14 @@
 # MooConvert
 
+[![descargas](https://img.shields.io/github/downloads/EstebanSole/MooConvert/MooConvert.exe?style=flat-square&label=descargas&color=B5172F)](https://github.com/EstebanSole/MooConvert/releases/latest)
+[![versión](https://img.shields.io/github/v/release/EstebanSole/MooConvert?style=flat-square&label=versi%C3%B3n&color=C9A24B)](https://github.com/EstebanSole/MooConvert/releases/latest)
+[![estado](https://img.shields.io/badge/estado-en%20construcci%C3%B3n-orange?style=flat-square)](../../issues)
+[![plataforma: Windows x64](https://img.shields.io/badge/plataforma-Windows%20x64-6B6E76?style=flat-square)](https://github.com/EstebanSole/MooConvert/releases/latest)
+[![GTA VI 1.0.2.1](https://img.shields.io/badge/GTA%20VI-1.0.2.1-6B6E76?style=flat-square)](#descargar)
+[![Licencia: uso gratuito](https://img.shields.io/badge/licencia-uso%20gratuito-6B6E76?style=flat-square)](LICENSE)
+[![Estrellas](https://img.shields.io/github/stars/EstebanSole/MooConvert?style=flat-square&label=estrellas&color=6B6E76)](https://github.com/EstebanSole/MooConvert/stargazers)
+![idiomas: English · Español · Português · Français · Deutsch](https://img.shields.io/badge/idiomas-English%20%C2%B7%20Espa%C3%B1ol%20%C2%B7%20Portugu%C3%AAs%20%C2%B7%20Fran%C3%A7ais%20%C2%B7%20Deutsch-121214?style=flat-square)
+
 [English](README.md)
 
 Convierte coches de **FiveM (GTA V)** para usarlos en un servidor de **VI:MP (GTA VI)**. Metes la carpeta de un coche o de un pack entero y sale un recurso listo para el servidor.

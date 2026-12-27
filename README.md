@@ -1,5 +1,14 @@
 # MooConvert
 
+[![downloads](https://img.shields.io/github/downloads/EstebanSole/MooConvert/MooConvert.exe?style=flat-square&label=downloads&color=B5172F)](https://github.com/EstebanSole/MooConvert/releases/latest)
+[![version](https://img.shields.io/github/v/release/EstebanSole/MooConvert?style=flat-square&label=version&color=C9A24B)](https://github.com/EstebanSole/MooConvert/releases/latest)
+[![status](https://img.shields.io/badge/status-work%20in%20progress-orange?style=flat-square)](../../issues)
+[![platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-6B6E76?style=flat-square)](https://github.com/EstebanSole/MooConvert/releases/latest)
+[![GTA VI 1.0.2.1](https://img.shields.io/badge/GTA%20VI-1.0.2.1-6B6E76?style=flat-square)](#download)
+[![License: free to use](https://img.shields.io/badge/license-free%20to%20use-6B6E76?style=flat-square)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/EstebanSole/MooConvert?style=flat-square&label=stars&color=6B6E76)](https://github.com/EstebanSole/MooConvert/stargazers)
+![languages: English · Español · Português · Français · Deutsch](https://img.shields.io/badge/languages-English%20%C2%B7%20Espa%C3%B1ol%20%C2%B7%20Portugu%C3%AAs%20%C2%B7%20Fran%C3%A7ais%20%C2%B7%20Deutsch-121214?style=flat-square)
+
 [Español](README.es.md)
 
 Converts **FiveM (GTA V)** cars for use on a **VI:MP (GTA VI)** server. Drop in a car or a whole pack and get a resource ready for your server.
