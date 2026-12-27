@@ -2,7 +2,7 @@
 import ctypes, os, sys, threading, traceback
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QLockFile, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QIcon, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMenu, QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
@@ -494,7 +494,7 @@ class Ventana(QWidget):
             d = Dialogo(self, t('trabajando')); d.caja.addLayout(fila(None, boton(t('cerrar'), d.accept), boton(t('cancelar'), d.reject, 'fuerte'), hueco=26))
             if not d.exec():
                 return e.ignore()
-            e.accept(); os._exit(0)     # corta tambien el trabajo a medias
+            e.accept(); nucleo.corta(); os._exit(0)     # corta tambien el trabajo a medias
 
 
 def barra_clara(w):
@@ -514,6 +514,17 @@ def prepara():
     return app
 
 
+def unica():
+    """Dos ventanas con los mismos archivos se pisarian. Devuelve el cerrojo, que hay que guardar, o None si ya hay otra."""
+    c = QLockFile(str(mis_archivos() / '.abierto')); c.setStaleLockTime(0)     # si se cerro de golpe, Qt ve que ya no esta
+    return c if c.tryLock(100) or c.error() != QLockFile.LockError.LockFailedError else None
+
+
 if __name__ == '__main__':
-    app = prepara(); v = Ventana(sys.argv[1:]); barra_clara(v); v.show()
+    app = prepara(); cerrojo = unica()
+    if not cerrojo:
+        textos.pon_idioma('')
+        d = Dialogo(None, t('ya_abierto')); d.caja.addLayout(fila(None, boton(t('entendido'), d.accept, 'fuerte'))); d.exec()
+        sys.exit()
+    v = Ventana(sys.argv[1:]); barra_clara(v); v.show()
     sys.exit(app.exec())

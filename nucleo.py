@@ -48,18 +48,44 @@ def motivo(texto):
     return Fallo('e_motor', d=texto.splitlines()[-1][:200] if texto else '?')
 
 
+_vivos, _cerrojo_vivos, _cerrando = set(), threading.Lock(), False
+
+
+def corta():
+    """Para lo que este en marcha y no deja empezar nada mas: es para cerrar el programa."""
+    global _cerrando
+    with _cerrojo_vivos:
+        _cerrando = True
+        for p in _vivos:
+            p.kill()
+        for p in _vivos:
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                pass
+
+
 def ejecuta(*orden, entorno=None, limite=600):
     env = {k: v for k, v in os.environ.items() if not k.startswith('RAGECONV_')}
     env.update(RAGECONV_ROOT=str(MOTOR), **(entorno or {}))
+    with _cerrojo_vivos:
+        if _cerrando:
+            raise Fallo('e_motor', d='-')
+        p = subprocess.Popen([str(o) for o in orden], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace',
+                             env=env, cwd=MOTOR, stdin=subprocess.DEVNULL,
+                             creationflags=0x08000000 | 0x00004000)   # sin ventana negra y con prioridad baja
+        _vivos.add(p)
     try:
-        p = subprocess.run([str(o) for o in orden], capture_output=True, text=True, encoding='utf-8', errors='replace',
-                           env=env, cwd=MOTOR, timeout=limite, stdin=subprocess.DEVNULL,
-                           creationflags=0x08000000 | 0x00004000)   # sin ventana negra y con prioridad baja
+        salida, error = p.communicate(timeout=limite)
     except subprocess.TimeoutExpired:
+        p.kill(); p.communicate()
         raise Fallo('e_tarda')
+    finally:
+        with _cerrojo_vivos:
+            _vivos.discard(p)
     if p.returncode:
-        raise motivo(p.stderr or p.stdout)
-    return p.stdout
+        raise motivo(error or salida)
+    return salida
 
 
 def en_marcha(*programas):
