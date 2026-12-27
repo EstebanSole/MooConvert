@@ -6,7 +6,7 @@ from pathlib import Path
 
 from textos import t
 
-VERSION = '1.0.0'
+VERSION = '1.0.1'
 AQUI = Path(getattr(sys, '_MEIPASS', None) or Path(__file__).resolve().parent)   # en el .exe, lo de dentro
 MOTOR = AQUI / 'motor'
 SUFIJO = '_gta5'                    # lo pone el conversor al nombre de cada coche
@@ -39,6 +39,9 @@ MOTIVOS = [('PROTEGIDO', 'e_cifrado'), ('No GTA V vehicle YFT', 'e_nada'), ('map
            ('Encrypted RPF entry', 'e_rpf'), ('Password', 'e_clave'), ('password', 'e_clave'), ('Multi-part RAR', 'e_partes'), ('exceed', 'e_grande'),
            ('Multiple versions of', 'e_repetido'), ('Unsupported or incomplete GTA VI', 'e_version'), ('runcated', 'e_roto'), ('Empty file', 'e_roto'), ('Re-import the original', 'e_faltan')]
 
+# lo que el importador deja fuera de un pack -> por que
+AVISOS = (('cifrados', 'e_cifrado'), ('vacios', 'e_roto'), ('repetidos', 'e_repetido'), ('nombres', 'e_nombre'))
+
 
 def motivo(texto):
     texto = (texto or '').strip()
@@ -49,6 +52,22 @@ def motivo(texto):
 
 
 _vivos, _cerrojo_vivos, _cerrando = set(), threading.Lock(), False
+_registro, _cerrojo_registro = None, threading.Lock()       # el archivo lo pone Garaje
+MAX_REGISTRO, SEPARA = 1 << 20, '\n==== '
+
+
+def anota(titulo, texto):
+    """Guarda un fallo entero en registro.txt. No poder escribirlo no es otro fallo."""
+    if not _registro:
+        return
+    with _cerrojo_registro:
+        try:
+            antes = _registro.read_text('utf-8', errors='replace') if _registro.is_file() else ''
+            if len(antes) > MAX_REGISTRO:       # se queda la mitad mas nueva
+                antes = SEPARA + antes[-MAX_REGISTRO // 2:].partition(SEPARA)[2]
+            escribe(_registro, f'{antes}{SEPARA}{datetime.now():%Y-%m-%d %H:%M:%S} {titulo}\n{texto.strip()[-20000:]}\n')
+        except OSError:
+            pass
 
 
 def corta():
@@ -68,6 +87,7 @@ def corta():
 def ejecuta(*orden, entorno=None, limite=600):
     env = {k: v for k, v in os.environ.items() if not k.startswith('RAGECONV_')}
     env.update(RAGECONV_ROOT=str(MOTOR), **(entorno or {}))
+    que = ' '.join(Path(o).name for o in orden)     # sin las carpetas de quien lo usa
     with _cerrojo_vivos:
         if _cerrando:
             raise Fallo('e_motor', d='-')
@@ -79,12 +99,16 @@ def ejecuta(*orden, entorno=None, limite=600):
         salida, error = p.communicate(timeout=limite)
     except subprocess.TimeoutExpired:
         p.kill(); p.communicate()
+        anota(que, f'Timeout: {limite} s')
         raise Fallo('e_tarda')
     finally:
         with _cerrojo_vivos:
             _vivos.discard(p)
     if p.returncode:
-        raise motivo(error or salida)
+        fallo = motivo(error or salida)
+        if fallo.clave not in ('e_nada', 'e_mapa', 'e_cifrado') and not _cerrando:     # eso no es un fallo del programa
+            anota(que, f'Exit code: {p.returncode}\n{error}\n{salida}')
+        raise fallo
     return salida
 
 
@@ -151,6 +175,8 @@ class Garaje:
         self.imports, self.ref = self.datos / 'imports', self.datos / 'referencias'
         for d in (self.imports, self.datos / 'prepared', self.salida):
             d.mkdir(parents=True, exist_ok=True)
+        global _registro
+        _registro = self.registro = self.datos / 'registro.txt'
         self.ficha = self.datos / 'coches.json'
         try:
             guardado = json.loads(self.ficha.read_text('utf-8'))
@@ -171,6 +197,28 @@ class Garaje:
         with self.cerrojo:
             escribe(self.ficha, json.dumps({'juego': self.juego, 'idioma': self.idioma, 'montado': self.montado, 'puesto': self.puesto, 'servidor': str(self.servidor), 'coches': self.coches}, ensure_ascii=False, indent=1))
 
+    def informe(self, n=None):
+        """Lo que hace falta para avisar de un fallo: de un coche, o de todos los que han fallado."""
+        try:
+            apuntes = self.registro.read_text('utf-8', errors='replace').split(SEPARA)[1:]
+        except OSError:
+            apuntes = []
+        lineas = [f'MooConvert {VERSION} | Windows {".".join(map(str, sys.getwindowsversion()[:3]))} | {self.idioma or "-"}']
+        for k in [n] if n else [k for k, c in self.coches.items() if c['estado'] == 'error']:
+            c = self.coches[k]
+            lineas.append(f"\n{k + SUFIJO} | {c['estado']} | base: {c['base'] or 'auto'} | llantas: {c['llantas']}")
+            if c['error']:
+                lineas.append(f"{c['error'][0]}: {t(c['error'][0], **c['error'][1])}")
+            carpeta = self.imports / k
+            if carpeta.is_dir():
+                lineas += [f'  {f.name} ({f.stat().st_size} bytes)' for f in sorted(carpeta.iterdir()) if f.is_file()][:60]
+        if n:
+            apuntes = [a for a in apuntes if n + SUFIJO in a.partition('\n')[0].split()][-1:]
+        texto = '\n'.join(lineas) + '\n' + ''.join(SEPARA + (a if len(a) < 6000 else f"{a.partition(chr(10))[0]}\n…{a[-6000:]}") for a in apuntes[-5:])     # la causa va al final
+        for ruta in {str(Path.home()), Path.home().as_posix(), str(Path.home()).replace('\\', '\\\\')}:
+            texto = re.sub(re.escape(ruta), '~', texto, flags=re.I)
+        return texto.strip() + '\n'
+
     # ---- meter coches
 
     def _nuevo(self, n, nombres):
@@ -186,22 +234,28 @@ class Garaje:
         nuevos, estaban, errores = [], [], []
 
         def prueba(ruta, hondo=0):
+            dudosos, fallo = [], None
             try:
                 r = json.loads(ejecuta(MOTOR / 'mooconvert-importar.exe', 'importar', self.imports, ruta))
                 nuevos.extend(r['nuevos']); estaban.extend(r['ya_estaban'])
-                errores.extend((n, [clave, {}]) for grupo, clave in (('cifrados', 'e_cifrado'), ('vacios', 'e_roto')) for n in r[grupo])
-                return
+                errores.extend((n, [clave, {}]) for grupo, clave in AVISOS for n in r[grupo])
+                dudosos = [(n, ['e_dudoso', {}]) for n in r['dudosos']]
             except Fallo as e:
-                hijos = []
-                if ruta.is_dir() and hondo < 4:
-                    hijos = sorted(h for h in ruta.iterdir() if h.is_dir() or h.suffix.lower() in ('.zip', '.7z', '.rar', '.rpf'))
-                # stream/ y data/ van juntas: ahi dentro ya no se puede separar
-                if not hijos or any(h.name.lower() in ('stream', 'data') for h in hijos):
-                    errores.append((ruta.name, e.par))
-                    return
+                fallo = e
+            if not fallo and not dudosos:
+                return
+            # en una carpeta aun se puede probar cada subcarpeta por separado
+            hijos = []
+            if ruta.is_dir() and hondo < 4:
+                hijos = sorted(h for h in ruta.iterdir() if h.is_dir() or h.suffix.lower() in ('.zip', '.7z', '.rar', '.rpf'))
+            # stream/ y data/ van juntas: ahi dentro ya no se puede separar
+            if not hijos or any(h.name.lower() in ('stream', 'data') for h in hijos):
+                errores.extend(dudosos or [(ruta.name, fallo.par)])
+                return
             antes = len(errores)
             for h in hijos:
                 prueba(h, hondo + 1)
+            errores.extend(dudosos)
             # carpetas sin coches dentro de un pack: no son un error si lo demas ha entrado
             if nuevos or estaban:
                 errores[antes:] = [x for x in errores[antes:] if x[1][0] != 'e_nada']
@@ -222,6 +276,9 @@ class Garaje:
                 if n not in self.coches:
                     self._nuevo(n, nombres)
         self.guarda()
+        # al probar las subcarpetas, un aviso puede salir dos veces o ser de un coche que al final ha entrado
+        avisos = {clave for _, clave in AVISOS} | {'e_dudoso'}
+        errores = [x for i, x in enumerate(errores) if x not in errores[:i] and not (x[1][0] in avisos and x[0] in nuevos)]
         return nuevos, sorted(set(estaban) - set(nuevos)), errores
 
     def quita(self, nombres):
@@ -236,10 +293,30 @@ class Garaje:
     def cambia(self, n, **opciones):
         c = self.coches[n]
         rehacer = any(k in opciones and opciones[k] != c[k] for k in ('base', 'llantas'))
-        self.montado = self.montado and all(c[k] == v for k, v in opciones.items())
+        nombre = opciones.get('nombre', c['nombre']) != c['nombre']
+        self.montado = self.montado and all(c[k] == v for k, v in opciones.items() if k != 'nombre')
         c.update(opciones)
+        if nombre and self.montado:     # el nombre solo esta en la lista: no hace falta convertir
+            try:
+                if n in (dentro := self._dentro()):
+                    self._lista(self.salida / RECURSO, dentro)
+                    self.puesto = False
+            except OSError:             # ya no esta la carpeta, o no se puede escribir
+                self.montado = False
         if rehacer:
             c.update(estado='pendiente', error='')
+        self.guarda()
+
+    def elegidos(self):
+        """Los coches que entran en el recurso. Con mas de los que caben, los que se hayan elegido."""
+        todos = sorted(self.coches)
+        return todos if len(todos) <= MAX_COCHES else [n for n in todos if not self.coches[n].get('aparte')]
+
+    def elige(self, nombres):
+        cambian = [n for n, c in self.coches.items() if bool(c.get('aparte')) != (n not in nombres)]
+        for n in cambian:
+            self.coches[n]['aparte'] = n not in nombres
+        self.montado = self.montado and not cambian
         self.guarda()
 
     # ---- convertir
@@ -283,25 +360,28 @@ class Garaje:
                 c.update(estado='error', error=e.par if isinstance(e, Fallo) else ['e_raro', {'d': str(e)}])
             avance(n)
 
-        elegidos = sorted(self.coches)[:]
+        elegidos = self.elegidos()
+        for n in set(self.coches) - set(elegidos[:MAX_COCHES]):
+            self.coches[n].update(estado='fuera', error=['e_cabe', {'n': MAX_COCHES}])
+            avance(n)
+        # solo se convierten los que caben; si alguno falla, su sitio es para el siguiente
+        cola, buenos = elegidos[:], []
         with cf.ThreadPoolExecutor(a_la_vez) as ex:
-            list(ex.map(uno, elegidos))
+            while cola and len(buenos) < MAX_COCHES:
+                tanda, cola = cola[:MAX_COCHES - len(buenos)], cola[MAX_COCHES - len(buenos):]
+                list(ex.map(uno, tanda))
+                buenos += [n for n in tanda if self.coches[n]['estado'] == 'convertido']
         self.aviso('f_montando')
         dentro = []
-        for n in elegidos:
+        for n in buenos:
             c = self.coches[n]
-            if c['estado'] != 'convertido':
-                continue
-            if len(dentro) >= MAX_COCHES:
-                c.update(estado='fuera', error=['e_cabe', {'n': MAX_COCHES}])
-            else:
-                try:
-                    self._motor(mods, n, 'install')
-                    ini = (mods / 'stream' / 'vehicles' / (n + SUFIJO) / 'rvr-package.ini').read_text('utf-8')
-                    c['base_usada'] = re.search(r'(?m)^template = (\S+)', ini)[1]
-                    c['estado'] = 'listo'; dentro.append(n)
-                except (Fallo, OSError, TypeError) as e:
-                    c.update(estado='error', error=e.par if isinstance(e, Fallo) else ['e_raro', {'d': str(e)}])
+            try:
+                self._motor(mods, n, 'install')
+                ini = (mods / 'stream' / 'vehicles' / (n + SUFIJO) / 'rvr-package.ini').read_text('utf-8')
+                c['base_usada'] = re.search(r'(?m)^template = (\S+)', ini)[1]
+                c['estado'] = 'listo'; dentro.append(n)
+            except (Fallo, OSError, TypeError) as e:
+                c.update(estado='error', error=e.par if isinstance(e, Fallo) else ['e_raro', {'d': str(e)}])
             avance(n)
         try:
             if not dentro:
@@ -310,6 +390,15 @@ class Garaje:
         finally:
             shutil.rmtree(taller, ignore_errors=True)
             self.guarda()
+
+    def _dentro(self):
+        """Los coches que lleva el recurso ya montado."""
+        modelos = re.findall(r"(?m)^    \['([^']+)'\]", (self.salida / RECURSO / 'coches.lua').read_text('utf-8'))
+        return [m[:-len(SUFIJO)] for m in modelos if m[:-len(SUFIJO)] in self.coches]
+
+    def _lista(self, recurso, dentro):
+        filas = ''.join(f"    [{lua(n + SUFIJO)}] = {lua(self.coches[n]['nombre'])},\n" for n in dentro)
+        escribe(recurso / 'coches.lua', '-- Cars in this resource: model = name. Written by MooConvert.\nreturn {\n' + filas + '}\n')
 
     def _monta(self, mods, dentro):
         nuevo, final = self.salida / (RECURSO + '.nuevo'), self.salida / RECURSO
@@ -324,8 +413,7 @@ class Garaje:
         for f in (mods / 'stream' / 'rvr_generated').iterdir():
             if f.suffix.lower() != '.txt':
                 os.replace(f, nuevo / 'stream' / f.name)
-        filas = ''.join(f"    [{lua(n + SUFIJO)}] = {lua(self.coches[n]['nombre'])},\n" for n in dentro)
-        (nuevo / 'coches.lua').write_text('-- Cars in this resource: model = name. Written by MooConvert.\nreturn {\n' + filas + '}\n', 'utf-8', newline='\n')
+        self._lista(nuevo, dentro)
         (nuevo / 'fxmanifest.lua').write_text(MANIFIESTO.format(n=len(dentro)), 'utf-8', newline='\n')
         (nuevo / MARCA).write_text('Folder made by MooConvert: it is rebuilt from scratch every time.\n', 'utf-8')
         archivos = [f for f in (nuevo / 'stream').rglob('*') if f.is_file()]
@@ -408,8 +496,7 @@ class Garaje:
         shutil.rmtree(nuevo, ignore_errors=True)
         shutil.copytree(hecho, nuevo)
         cambia_carpeta(nuevo, destino)
-        modelos = re.findall(r"(?m)^    \['([^']+)'\]", (hecho / 'coches.lua').read_text('utf-8'))
-        dentro = [m[:-len(SUFIJO)] for m in modelos if m[:-len(SUFIJO)] in self.coches]
+        dentro = self._dentro()
         self._menu(dentro)
         pesos = [f.stat().st_size for f in (destino / 'stream').rglob('*') if f.is_file()]
         # el total es el de todo el servidor: si no llega, VI:MP deja fuera lo ultimo, que son estos coches
@@ -506,7 +593,7 @@ MANIFIESTO = """fx_version 'cerulean'
 game 'common'
 
 description '{n} GTA V cars converted for GTA VI (1.0.2.1)'
-version '1.0.0'
+version '1.0.1'
 
 -- Made by MooConvert. Do not edit: it is rebuilt from scratch every time.
 -- stream/addon/ holds the cars. The folder must be called addon, or the game loads them too late.
