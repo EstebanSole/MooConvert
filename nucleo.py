@@ -37,7 +37,7 @@ class Fallo(Exception):
 # lo que dice el motor -> lo que decimos
 MOTIVOS = [('PROTEGIDO', 'e_cifrado'), ('No GTA V vehicle YFT', 'e_nada'), ('map placements', 'e_mapa'), ('Only unencrypted RPF7', 'e_rpf'),
            ('Encrypted RPF entry', 'e_rpf'), ('Password', 'e_clave'), ('password', 'e_clave'), ('Multi-part RAR', 'e_partes'), ('exceed', 'e_grande'),
-           ('Multiple versions of', 'e_repetido'), ('Unsupported or incomplete GTA VI', 'e_version'), ('runcated', 'e_roto'), ('Re-import the original', 'e_faltan')]
+           ('Multiple versions of', 'e_repetido'), ('Unsupported or incomplete GTA VI', 'e_version'), ('runcated', 'e_roto'), ('Empty file', 'e_roto'), ('Re-import the original', 'e_faltan')]
 
 
 def motivo(texto):
@@ -163,6 +163,7 @@ class Garaje:
             try:
                 r = json.loads(ejecuta(MOTOR / 'mooconvert-importar.exe', 'importar', self.imports, ruta))
                 nuevos.extend(r['nuevos']); estaban.extend(r['ya_estaban'])
+                errores.extend((n, [clave, {}]) for grupo, clave in (('cifrados', 'e_cifrado'), ('vacios', 'e_roto')) for n in r[grupo])
                 return
             except Fallo as e:
                 hijos = []

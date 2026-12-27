@@ -27,13 +27,22 @@ fn safe(s: &str) -> bool {
 
 fn run(args: &[String]) -> Result<serde_json::Value> {
     match args {
-        // importar <carpeta de coches> <rutas...>: los que ya estaban se dicen aparte
+        // importar <carpeta de coches> <rutas...>: los que ya estaban y los que no pueden entrar se dicen aparte
         [cmd, library, paths @ ..] if cmd == "importar" => {
             let library = Path::new(library);
             let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
             let catalog = archive::inspect_paths(&paths)?;
             let (old, new): (Vec<_>, Vec<_>) = catalog.names().into_iter().partition(|n| library.join(n).exists());
-            Ok(serde_json::json!({"nuevos": catalog.publish(library, new)?, "ya_estaban": old}))
+            let mut locked = Vec::new();
+            let mut open = Vec::new();
+            for name in new {
+                if catalog.is_locked(&name)? { locked.push(name) } else { open.push(name) }
+            }
+            if open.is_empty() && old.is_empty() && !locked.is_empty() {
+                return Err("PROTEGIDO".into());
+            }
+            let empty = catalog.empty.clone();
+            Ok(serde_json::json!({"nuevos": catalog.publish(library, open)?, "ya_estaban": old, "cifrados": locked, "vacios": empty}))
         }
         [cmd, game, folder] if cmd == "referencias" => {
             references::extract(Path::new(game), Path::new(folder), None, true).map(|_| true.into())

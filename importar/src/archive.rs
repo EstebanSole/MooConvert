@@ -60,6 +60,11 @@ fn base(raw: &str) -> Result<String> {
         .to_ascii_lowercase())
 }
 
+/// Coches cifrados por su autor (FiveM Asset Escrow): se avisa, no se tocan.
+fn locked(data: &[u8]) -> bool {
+    data.starts_with(b"FXAP")
+}
+
 fn read_exact_size(reader: &mut dyn Read, size: u64) -> Result<Vec<u8>> {
     if size == 0 || size > LIMIT {
         return Err("Empty or oversized asset.".into());
@@ -87,10 +92,6 @@ impl Assets {
     fn add_asset(&mut self, container: &str, name: String, data: Vec<u8>) -> Result<()> {
         if !safe(&name) {
             return Ok(());
-        }
-        // Coches cifrados por su autor (FiveM Asset Escrow): se avisa, no se tocan.
-        if data.starts_with(b"FXAP") {
-            return Err("PROTEGIDO".into());
         }
         if audio_source(&name) {
             let header: &[u8] = if name.ends_with(".awc") {
@@ -473,6 +474,8 @@ impl Package {
 pub(super) struct Catalog {
     packages: Vec<Package>,
     models: BTreeMap<String, usize>,
+    // Models left out because their file is empty.
+    pub(super) empty: BTreeSet<String>,
 }
 
 impl Catalog {
@@ -496,6 +499,11 @@ impl Catalog {
     fn files(&self, name: &str) -> Result<BTreeMap<&str, &[u8]>> {
         let index = self.models.get(name).ok_or("Unknown vehicle selection.")?;
         self.packages[*index].files(name)
+    }
+
+    /// One encrypted file is enough to leave its car out, never the rest of the pack.
+    pub(super) fn is_locked(&self, name: &str) -> Result<bool> {
+        Ok(self.files(name)?.values().any(|data| locked(data)))
     }
 
     pub(super) fn publish(self, library: &Path, selected: Vec<String>) -> Result<Vec<String>> {
@@ -580,11 +588,18 @@ struct Import {
     records: usize,
     has_map: bool,
     first_unreadable: Option<String>,
+    empty: BTreeSet<String>,
 }
 impl Import {
     fn skip(&mut self, name: &str, reason: impl std::fmt::Display) {
         self.first_unreadable
             .get_or_insert_with(|| format!("{name} — {reason}"));
+    }
+
+    /// An empty file never stops the import. An empty model is reported as a missing car.
+    fn skip_empty(&mut self, raw: &str, name: &str) {
+        self.empty.extend(model(name).map(str::to_owned));
+        self.skip(raw, "Empty file.");
     }
 
     fn select(&mut self, raw: &str, size: u64) -> Result<Option<String>> {
@@ -605,6 +620,10 @@ impl Import {
         let Some(name) = self.select(raw, size)? else {
             return Ok(());
         };
+        if size == 0 {
+            self.skip_empty(raw, &name);
+            return Ok(());
+        }
         let data = read_exact_size(reader, size)?;
         self.ingest(raw, name, data)
     }
@@ -831,6 +850,8 @@ impl Import {
             }
             return Err("No GTA V vehicle YFT was found in this archive.".into());
         }
+        self.empty.retain(|name| !self.catalog.models.contains_key(name));
+        self.catalog.empty = self.empty;
         Ok(self.catalog)
     }
 }
@@ -897,6 +918,10 @@ fn read_zip<R: Read + Seek>(
         let Some(name) = job.select(&raw, size)? else {
             continue;
         };
+        if size == 0 {
+            job.skip_empty(&raw, &name);
+            continue;
+        }
         let data = zip
             .by_index(i)
             .map_err(err)
@@ -980,6 +1005,11 @@ pub(super) fn inspect(path: &Path) -> Result<Catalog> {
                     reader = file.skip().map_err(err)?;
                     continue;
                 };
+                if size == 0 {
+                    job.skip_empty(&raw, &name);
+                    reader = file.skip().map_err(err)?;
+                    continue;
+                }
                 let (data, next) = file.read().map_err(err)?;
                 if data.is_empty() || data.len() as u64 != size {
                     return Err(format!("Empty or truncated RAR entry — {name}"));
@@ -1078,6 +1108,8 @@ fn own_meta<'a>(options: &[&'a [u8]], names: &[String]) -> Option<&'a [u8]> {
         let text: String = String::from_utf8_lossy(bytes).to_ascii_lowercase().split_whitespace().collect();
         names.iter().any(|n| text.contains(&format!(">{}<", n.to_ascii_lowercase())))
     })
+    // Si ninguno lo nombra y hay uno cifrado, puede ser el suyo
+    .or_else(|| options.iter().copied().find(|bytes| locked(bytes)))
 }
 
 fn kit_names(model: &str, variations: &[u8]) -> Vec<String> {
@@ -1091,4 +1123,75 @@ fn kit_names(model: &str, variations: &[u8]) -> Vec<String> {
         .filter_map(|c| c.text().map(|t| t.trim().to_owned()))
         .filter(|t| !t.is_empty())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GOOD: &[u8] = b"RSC7 model";
+    const LOCKED: &[u8] = b"FXAP model";
+
+    fn pack(second: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
+        vec![
+            ("pack/one/stream/one.yft", GOOD.to_vec()),
+            ("pack/one/stream/one.ytd", GOOD.to_vec()),
+            ("pack/one/data/handling.meta", Vec::new()),
+            ("pack/two/stream/two.yft", second.to_vec()),
+            ("pack/two/stream/two.ytd", GOOD.to_vec()),
+        ]
+    }
+
+    /// The same pack read as a folder and as a ZIP.
+    fn read(files: &[(&str, Vec<u8>)]) -> [Result<Catalog>; 2] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pack.zip");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        for (name, data) in files {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(data).unwrap();
+            let file = dir.path().join(name);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, data).unwrap();
+        }
+        zip.finish().unwrap();
+        [inspect_paths(&[dir.path().join("pack")]), inspect_paths(&[path])]
+    }
+
+    #[test]
+    fn a_locked_car_leaves_the_others_alone() {
+        for catalog in read(&pack(LOCKED)) {
+            let catalog = catalog.unwrap();
+            assert_eq!(catalog.names(), ["one", "two"]);
+            assert!(!catalog.is_locked("one").unwrap());
+            assert!(catalog.is_locked("two").unwrap());
+        }
+    }
+
+    #[test]
+    fn a_locked_texture_locks_its_car() {
+        let mut files = pack(GOOD);
+        files[4].1 = LOCKED.to_vec();
+        for catalog in read(&files) {
+            let catalog = catalog.unwrap();
+            assert!(!catalog.is_locked("one").unwrap() && catalog.is_locked("two").unwrap());
+        }
+    }
+
+    #[test]
+    fn empty_files_are_skipped_and_empty_models_reported() {
+        for catalog in read(&pack(b"")) {
+            let catalog = catalog.unwrap();
+            assert_eq!(catalog.names(), ["one"]);
+            assert!(catalog.empty.iter().eq(["two"]));
+            assert!(!catalog.files("one").unwrap().contains_key("handling.meta"));
+        }
+    }
+
+    #[test]
+    fn only_empty_models_is_an_error() {
+        for catalog in read(&[("pack/two.yft", Vec::new())]) {
+            assert!(catalog.err().unwrap().contains("Empty file."));
+        }
+    }
 }
