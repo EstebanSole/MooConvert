@@ -353,21 +353,23 @@ class Garaje:
                        entorno={'RAGECONV_TEXTURE_CUT': str(self.coches[n].get('texturas', 0))})
 
     def vista(self, n, corte=0):
-        """Dibuja el coche con las texturas asi de aligeradas. Devuelve la carpeta de las imagenes y lo que pesan las texturas, antes y despues."""
+        """Dibuja el coche con las texturas asi de aligeradas. Devuelve la carpeta de las imagenes, lo que pesan las texturas
+        (antes y despues) y las que mas cambian: [nombre, [ancho, alto, bytes] de antes, lo mismo de despues], en texture-N-a.png y texture-N-b.png."""
         final, d = self.datos / 'vistas' / n / str(corte), self.imports / n
-        pesos = final / 'pesos.json'
-        if not pesos.is_file():
+        ficha = final / 'vista.json'
+        if not ficha.is_file():
             salida = ejecuta(MOTOR / 'rageconv.exe', 'gallery', d, entorno={'RAGECONV_TEXTURE_CUT': str(corte)})
             m = re.search(r'(?m)^textures (\d+) (\d+)\s*$', salida)
             (d / 'preview.png').unlink(missing_ok=True)
             if not m or not all((d / 'preview' / f'{v}.png').is_file() for v in VISTAS):
                 raise Fallo('e_vista')
+            texturas = json.loads((d / 'preview' / 'textures.json').read_text('utf-8'))
             shutil.rmtree(final, ignore_errors=True); final.mkdir(parents=True)
-            for v in VISTAS:
+            for v in (*VISTAS, *(f'texture-{i}-{x}' for i in range(len(texturas)) for x in 'ab')):
                 os.replace(d / 'preview' / f'{v}.png', final / f'{v}.png')
             shutil.rmtree(d / 'preview', ignore_errors=True)
-            escribe(pesos, json.dumps([int(m[1]), int(m[2])]))      # lo ultimo: sin esto, la vista no vale
-        return final, json.loads(pesos.read_text('utf-8'))
+            escribe(ficha, json.dumps([[int(m[1]), int(m[2])], texturas]))      # lo ultimo: sin esto, la vista no vale
+        return final, *json.loads(ficha.read_text('utf-8'))
 
     def convierte(self, avance=lambda n: None, a_la_vez=3):
         """Convierte lo pendiente y monta un unico recurso con todos. Devuelve el resumen."""

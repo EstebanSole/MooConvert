@@ -160,13 +160,13 @@ class Punto(QWidget):
 
 
 class Imagen(QWidget):
-    """Una vista del coche. Con el raton pulsado se ve a tamano real, para mirar bien las texturas."""
+    """Una vista del coche, o una textura antes y despues. Con el raton pulsado se ve a tamano real."""
 
     def __init__(self):
-        super().__init__(); self.setFixedSize(836, 418); self.setCursor(Qt.CursorShape.CrossCursor); self.foto, self.lupa = QPixmap(), None
+        super().__init__(); self.setFixedSize(836, 418); self.setCursor(Qt.CursorShape.CrossCursor); self.foto, self.otra, self.lupa = QPixmap(), None, None
 
-    def pon(self, ruta):
-        self.foto = QPixmap(str(ruta)) if ruta else QPixmap(); self.update()
+    def pon(self, ruta, otra=None):
+        self.foto, self.otra = QPixmap(str(ruta)) if ruta else QPixmap(), QPixmap(str(otra)) if otra else None; self.update()
 
     def mousePressEvent(self, e):
         self.lupa = e.position(); self.update()
@@ -181,11 +181,26 @@ class Imagen(QWidget):
         p = QPainter(self); p.fillRect(self.rect(), QColor(HOJA)); p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         if self.foto.isNull():
             return dibuja_coche(p, QRectF(self.width() / 2 - 80, self.height() / 2 - 36, 160, 64), LINEA, 2)
+        if self.otra:
+            return self.pinta_dos(p)
         if self.lupa is None:
             return p.drawPixmap(QRectF(self.rect()), self.foto, QRectF(self.foto.rect()))
         e = self.devicePixelRatioF(); a, h = self.width() * e, self.height() * e      # un punto de la foto, un punto de la pantalla
         x = min(1, max(0, self.lupa.x() / self.width())) * max(0, self.foto.width() - a); y = min(1, max(0, self.lupa.y() / self.height())) * max(0, self.foto.height() - h)
         p.drawPixmap(QRectF(self.rect()), self.foto, QRectF(x, y, a, h))
+
+    def pinta_dos(self, p):
+        """El mismo trozo de las dos, al mismo tamano: la de despues tiene menos puntos y se estira, como en el juego."""
+        lado, ancho, alto = (self.width() - 8) / 2, self.foto.width(), self.foto.height(); e = self.devicePixelRatioF()
+        if self.lupa is None:
+            escala = min(lado / ancho, self.height() / alto); trozo = QRectF(0, 0, ancho, alto)
+        else:
+            escala = max(1 / e, min(lado / ancho, self.height() / alto) * 2); a, h = min(ancho, lado / escala), min(alto, self.height() / escala)
+            x = min(1, max(0, self.lupa.x() % (lado + 8) / lado)); y = min(1, max(0, self.lupa.y() / self.height())); trozo = QRectF(x * (ancho - a), y * (alto - h), a, h)
+        w, h = trozo.width() * escala, trozo.height() * escala
+        for k, foto in enumerate((self.foto, self.otra)):
+            r = foto.width() / ancho; q = foto.height() / alto
+            p.drawPixmap(QRectF(k * (lado + 8) + (lado - w) / 2, (self.height() - h) / 2, w, h), foto, QRectF(trozo.x() * r, trozo.y() * q, trozo.width() * r, trozo.height() * q))
 
 
 class Fila(QWidget):
@@ -484,7 +499,7 @@ class Ventana(QWidget):
         if self.ocupado:
             return
         g = self.garaje; d = Dialogo(self, g.coches[n]['nombre'], t('ver_sub')); foto, texto = Imagen(), etiqueta('', 'gris', ajusta=True); texto.setMinimumHeight(36)
-        d.vista, d.corte, d.carpeta, d.abierto = nucleo.VISTAS[0], g.coches[n].get('texturas', 0), None, True
+        d.vista, d.corte, d.carpeta, d.abierto = nucleo.VISTAS[0], g.coches[n].get('texturas', 0), None, True; d.texturas, d.cual = [], 0
 
         def cierra(*_):
             d.abierto = False; d.deleteLater()
@@ -496,25 +511,39 @@ class Ventana(QWidget):
                     b.setStyleSheet(f"color: {ROJO if clave == puesto else TINTA};")
             for b in (*d.cortes.values(), d.este, d.todos):
                 b.setEnabled(not self.ocupado)
+            d.vistas['texturas'].setEnabled(bool(d.texturas)); en_texturas = d.vista == 'texturas'
+            for b in (d.antes, d.despues):
+                b.setVisible(en_texturas); b.setEnabled(len(d.texturas) > 1)
 
         def mira(vista):
-            d.vista = vista; marca(); foto.pon(d.carpeta and d.carpeta / f'{vista}.png')
+            d.vista = vista; marca()
+            if vista != 'texturas':
+                pie.setText(''); return foto.pon(d.carpeta and d.carpeta / f'{vista}.png')
+            nombre, a, b = d.texturas[d.cual]; mb = lambda x: f'{x[0]}×{x[1]}, {x[2] / (1 << 20):.1f} MB'
+            pie.setText(t('antes_despues', n=nombre, i=d.cual + 1, t=len(d.texturas), a=mb(a), b=mb(b)))
+            foto.pon(*(d.carpeta / f'texture-{d.cual}-{x}.png' for x in 'ab'))
+
+        def pasa(k):
+            d.cual = (d.cual + k) % len(d.texturas); mira('texturas')
 
         def orden(corte):
             try:
                 return g.vista(n, corte)
             except nucleo.Fallo as e:       # se dice aqui, no detras de este dialogo
                 return e
+            except (OSError, ValueError) as e:      # disco lleno, un archivo en uso...
+                nucleo.anota('vista', repr(e)); return nucleo.Fallo('e_raro', d=str(e))
 
         def llega(r):
             if not d.abierto:
                 return
             if isinstance(r, nucleo.Fallo):
-                d.carpeta = None; texto.setText(str(r))
+                d.carpeta, d.texturas = None, []; texto.setText(str(r))
             else:
-                d.carpeta, (antes, despues) = r; mb = lambda x: f'{x / (1 << 20):.0f}'
-                texto.setText(t('texturas_pesan', a=mb(antes), b=mb(despues), p=round(100 - 100 * despues / antes)) if d.corte and antes else t('texturas_ahora', a=mb(antes)))
-            mira(d.vista)
+                d.carpeta, (antes, despues), d.texturas = r; mb = lambda x: f'{x / (1 << 20):.0f}'
+                texto.setText(t('sin_texturas') if not antes else t('texturas_pesan', a=mb(antes), b=mb(despues), p=round(100 - 100 * despues / antes)) if d.corte else t('texturas_ahora', a=mb(antes)))
+            # en el coche casi no se nota: al aligerar se ensenan las texturas
+            d.cual = 0; mira('texturas' if d.texturas else nucleo.VISTAS[0] if d.vista == 'texturas' else d.vista)
 
         def corta(corte):
             d.corte = corte; texto.setText(t('dibujando')); self.trabaja(lambda: orden(corte), llega, 'vista'); marca()
@@ -523,10 +552,10 @@ class Ventana(QWidget):
             for k in nombres:
                 g.cambia(k, texturas=d.corte)
             d.accept(); self.dice(); self.lista()
-        d.vistas = {v: boton(t('v_' + v), lambda v=v: mira(v)) for v in nucleo.VISTAS}
+        d.vistas = {v: boton(t('v_' + v), lambda v=v: mira(v)) for v in (*nucleo.VISTAS, 'texturas')}; d.antes, d.despues = boton('‹', lambda: pasa(-1)), boton('›', lambda: pasa(1)); pie = etiqueta('', 'mini'); pie.setMinimumHeight(16)
         d.cortes = {c: boton(f'−{c} %' if c else t('sin_tocar'), lambda c=c: corta(c)) for c in nucleo.CORTES}
         d.este, d.todos = boton(t('usar_este'), lambda: usa([n]), 'fuerte'), boton(t('usar_todos'), lambda: usa(list(g.coches)))
-        d.caja.addWidget(foto); d.caja.addSpacing(10); d.caja.addLayout(fila(None, *d.vistas.values(), None, hueco=30)); d.caja.addSpacing(14); d.caja.addWidget(linea()); d.caja.addSpacing(14)
+        d.caja.addWidget(foto); d.caja.addSpacing(6); d.caja.addLayout(fila(None, d.antes, pie, d.despues, None, hueco=14)); d.caja.addSpacing(4); d.caja.addLayout(fila(None, *d.vistas.values(), None, hueco=30)); d.caja.addSpacing(14); d.caja.addWidget(linea()); d.caja.addSpacing(14)
         d.caja.addLayout(fila(etiqueta(t('optimizar'), tam=15, peso=500), *d.cortes.values(), None, hueco=26)); d.caja.addSpacing(6); d.caja.addWidget(texto); d.caja.addSpacing(12)
         d.caja.addLayout(fila(None, boton(t('cancelar'), d.reject), d.todos, d.este, hueco=26)); d.caja.setSizeConstraint(QVBoxLayout.SizeConstraint.SetFixedSize); d.open(); corta(d.corte)
 

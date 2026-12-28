@@ -65,14 +65,16 @@ index cd8f0bd..baf974e 100644
  }
  // Publish settings on the import volume with the same rollback as the package.
 diff --git a/crates/rageconv/src/preview.rs b/crates/rageconv/src/preview.rs
-index cbd4527..a0d18a0 100644
+index cbd4527..5b24bd3 100644
 --- a/crates/rageconv/src/preview.rs
 +++ b/crates/rageconv/src/preview.rs
-@@ -713,6 +713,22 @@ pub fn run(folder: &Path) -> Result<()> {
+@@ -713,6 +713,36 @@ pub fn run(folder: &Path) -> Result<()> {
              }
          }
      }
 +    // Show the car with the textures the converter would make lighter, and say what they weigh before and after.
++    // From a distance the car hardly changes, so the textures that lose most are also kept as pictures of their own.
++    let mut compared = vec![];
 +    {
 +        use rageconv::textures::cut;
 +        let used: std::collections::HashSet<String> = d.shaders.iter().flat_map(|s| &s.params)
@@ -84,13 +86,39 @@ index cbd4527..a0d18a0 100644
 +        let steps = cut::plan(&all, cut::percent());
 +        let sum = |steps: &[cut::Step]| all.iter().zip(steps).map(|(t, s)| cut::weight(t, *s)).sum::<usize>();
 +        println!("textures {} {}", sum(&vec![Default::default(); all.len()]), sum(&steps));
++        let mut order: Vec<_> = (0..all.len()).filter(|&i| steps[i] != Default::default()).collect();
++        order.sort_by_key(|&i| std::cmp::Reverse((steps[i].drop, cut::weight(all[i], Default::default()) - cut::weight(all[i], steps[i]))));
++        order.truncate(8);
++        let picture = |t: &Texture| -> Result<_> {
++            let rgba = decode_rgba(&t.mips[0], t.width as usize, t.height as usize, t.dxgi_format).map_err(|e| e.to_string())?.data;
++            let rgb: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
++            Ok((t.width, t.height, cut::weight(t, Default::default()), rgb))
++        };
++        let before = order.iter().map(|&i| picture(all[i])).collect::<Result<Vec<_>>>()?;
 +        for (n, step) in maps.iter().zip(steps) {
 +            cut::apply(assets.get_mut(n).unwrap(), step)?;
++        }
++        for (i, b) in order.into_iter().zip(before) {
++            compared.push((maps[i].clone(), b, picture(&assets[&maps[i]])?));
 +        }
 +    }
      let layers = rageconv::materials::mapping::paint_layers(d, &assets);
      let removed = rageconv::convert::extras::resolve_paint_overlap(d, &layers);
      if removed > 0 { eprintln!("Omitted {removed} duplicate faces under painted panels"); }
+@@ -911,6 +941,13 @@ pub fn run(folder: &Path) -> Result<()> {
+         let f = f?;
+         fs::rename(f.path(), gallery.join(f.file_name()))?
+     }
++    let mut list = vec![];
++    for (i, (name, a, b)) in compared.iter().enumerate() {
++        save_rgb(&gallery.join(format!("texture-{i}-a.png")), &a.3, a.0 as u32, a.1 as u32)?;
++        save_rgb(&gallery.join(format!("texture-{i}-b.png")), &b.3, b.0 as u32, b.1 as u32)?;
++        list.push(serde_json::json!([name, [a.0, a.1, a.2], [b.0, b.1, b.2]]));
++    }
++    fs::write(gallery.join("textures.json"), serde_json::to_vec(&list)?)?;
+     fs::copy(gallery.join("quarter-card.png"), folder.join("preview.png"))?;
+     Ok(())
+ }
 diff --git a/crates/rageconv/src/textures/cut.rs b/crates/rageconv/src/textures/cut.rs
 new file mode 100644
 index 0000000..4794d14

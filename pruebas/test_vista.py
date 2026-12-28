@@ -31,15 +31,19 @@ class ConGaraje(unittest.TestCase):
             (orden[2] / 'preview').mkdir()
             for v in nucleo.VISTAS:
                 (orden[2] / 'preview' / f'{v}.png').write_bytes(b'x')
-            (orden[2] / 'preview.png').write_bytes(b'x')
+            (orden[2] / 'preview.png').write_bytes(b'x'); texturas = [['faro', [8, 8, 256], [4, 4, 16]]] if entorno['RAGECONV_TEXTURE_CUT'] != '0' else []
+            for x in 'ab' if texturas else '':
+                (orden[2] / 'preview' / f'texture-0-{x}.png').write_bytes(b'x')
+            (orden[2] / 'preview' / 'textures.json').write_text(json.dumps(texturas))
         return self.dice
 
 
 class Vista(ConGaraje):
     def test_se_dibuja_una_vez_por_nivel(self):
         for corte in (0, 50, 0, 50):
-            d, pesos = self.garaje.vista('uno', corte)
-            self.assertEqual((sorted(f.stem for f in d.glob('*.png')), pesos), (sorted(nucleo.VISTAS), [1000, 500]))
+            d, pesos, texturas = self.garaje.vista('uno', corte)
+            self.assertEqual((sorted(f.stem for f in d.glob('[!t]*.png')), pesos), (sorted(nucleo.VISTAS), [1000, 500]))
+            self.assertEqual((len(texturas), len(list(d.glob('texture-*.png')))), (1, 2) if corte else (0, 0))
         self.assertEqual(self.ordenes, [('gallery', '0'), ('gallery', '50')])
         self.assertEqual(list((self.garaje.imports / 'uno').iterdir()), [])     # no deja nada con el coche
 
@@ -53,7 +57,7 @@ class Vista(ConGaraje):
         self.assertEqual(self.garaje.vista('uno')[1], [10, 10])
 
     def test_al_quitar_el_coche_se_van_sus_vistas(self):
-        d, _ = self.garaje.vista('uno'); self.garaje.quita(['uno'])
+        d, *_ = self.garaje.vista('uno'); self.garaje.quita(['uno'])
         self.assertFalse(d.exists())
 
 
@@ -124,6 +128,16 @@ class LaVentana(ConGaraje):
         self.assertIn('50 %', self.v.filas['uno'].ver.text())
         d = self.dialogo(); self.assertEqual(d.corte, 50); d.cortes[75].click(); d.todos.click()
         self.assertEqual([c['texturas'] for c in self.garaje.coches.values()], [75, 75])
+
+    def test_al_aligerar_se_ven_las_texturas(self):
+        d = self.dialogo(); self.assertEqual((d.vista, d.vistas['texturas'].isEnabled()), ('quarter', False))
+        d.cortes[50].click(); self.assertEqual(d.vista, 'texturas')
+        self.assertTrue(any('faro' in e.text() and '8×8' in e.text() and '4×4' in e.text() for e in d.findChildren(self.m.QLabel)))
+        d.cortes[0].click(); self.assertEqual(d.vista, 'quarter')
+
+    def test_una_pieza_sin_texturas_lo_dice(self):
+        self.dice = 'textures 0 0'; d = self.dialogo()
+        self.assertIn(textos.t('sin_texturas'), [e.text() for e in d.findChildren(self.m.QLabel)])
 
     def test_cancelar_no_cambia_nada(self):
         d = self.dialogo(); d.cortes[75].click(); d.reject()
