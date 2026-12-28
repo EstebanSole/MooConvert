@@ -2,9 +2,9 @@
 import ctypes, os, sys, threading, traceback
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QLockFile, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QIcon, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+from PySide6.QtCore import QEvent, QLockFile, QPointF, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QFontMetrics, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMenu, QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -159,6 +159,50 @@ class Punto(QWidget):
         p = QPainter(self); p.setRenderHint(QPainter.RenderHint.Antialiasing); p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor(self.color)); p.drawEllipse(0, 0, 8, 8)
 
 
+class Imagen(QWidget):
+    """Una vista del coche, o una textura antes y despues. Con el raton pulsado se ve a tamano real."""
+
+    def __init__(self):
+        super().__init__(); self.setFixedSize(836, 418); self.setCursor(Qt.CursorShape.CrossCursor); self.foto, self.otra, self.lupa = QPixmap(), None, None
+
+    def pon(self, ruta, otra=None):
+        self.foto, self.otra = QPixmap(str(ruta)) if ruta else QPixmap(), QPixmap(str(otra)) if otra else None; self.update()
+
+    def mousePressEvent(self, e):
+        self.lupa = e.position(); self.update()
+
+    def mouseMoveEvent(self, e):
+        self.mousePressEvent(e)
+
+    def mouseReleaseEvent(self, _):
+        self.lupa = None; self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self); p.fillRect(self.rect(), QColor(HOJA)); p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        if self.foto.isNull():
+            return dibuja_coche(p, QRectF(self.width() / 2 - 80, self.height() / 2 - 36, 160, 64), LINEA, 2)
+        if self.otra:
+            return self.pinta_dos(p)
+        if self.lupa is None:
+            return p.drawPixmap(QRectF(self.rect()), self.foto, QRectF(self.foto.rect()))
+        e = self.devicePixelRatioF(); a, h = self.width() * e, self.height() * e      # un punto de la foto, un punto de la pantalla
+        x = min(1, max(0, self.lupa.x() / self.width())) * max(0, self.foto.width() - a); y = min(1, max(0, self.lupa.y() / self.height())) * max(0, self.foto.height() - h)
+        p.drawPixmap(QRectF(self.rect()), self.foto, QRectF(x, y, a, h))
+
+    def pinta_dos(self, p):
+        """El mismo trozo de las dos, al mismo tamano: la de despues tiene menos puntos y se estira, como en el juego."""
+        lado, ancho, alto = (self.width() - 8) / 2, self.foto.width(), self.foto.height(); e = self.devicePixelRatioF()
+        if self.lupa is None:
+            escala = min(lado / ancho, self.height() / alto); trozo = QRectF(0, 0, ancho, alto)
+        else:
+            escala = max(1 / e, min(lado / ancho, self.height() / alto) * 2); a, h = min(ancho, lado / escala), min(alto, self.height() / escala)
+            x = min(1, max(0, self.lupa.x() % (lado + 8) / lado)); y = min(1, max(0, self.lupa.y() / self.height())); trozo = QRectF(x * (ancho - a), y * (alto - h), a, h)
+        w, h = trozo.width() * escala, trozo.height() * escala
+        for k, foto in enumerate((self.foto, self.otra)):
+            r = foto.width() / ancho; q = foto.height() / alto
+            p.drawPixmap(QRectF(k * (lado + 8) + (lado - w) / 2, (self.height() - h) / 2, w, h), foto, QRectF(trozo.x() * r, trozo.y() * q, trozo.width() * r, trozo.height() * q))
+
+
 class Fila(QWidget):
     """Un coche de la lista."""
 
@@ -167,8 +211,10 @@ class Fila(QWidget):
         self.nombre = QLineEdit(); self.nombre.setMaxLength(60); self.nombre.setTextMargins(-2, 0, 0, 0); self.nombre.setCursorPosition(0)
         self.nombre.editingFinished.connect(self.renombra)
         self.modelo, self.motivo = etiqueta(n + nucleo.SUFIJO, 'gris'), etiqueta('', 'error', ajusta=True)
+        self.ver = boton('', lambda: v.ve_coche(n)); self.ver.setStyleSheet('font-size: 13px;')
+        self.b_piezas = boton('', self.abre_piezas); self.b_piezas.setStyleSheet(f'color: {GRIS}; font-size: 13px;'); self.piezas, self.caja_piezas = [], None
         self.motivo.hide(); self.copiar = boton('', lambda: v.copia_informe(n)); self.copiar.setStyleSheet(f'color: {GRIS}; font-size: 13px;'); self.copiar.hide()
-        izquierda = QWidget(); izquierda.setLayout(columna(self.nombre, self.modelo, self.motivo, fila(self.copiar, None), hueco=1)); izquierda.setMinimumWidth(180)
+        izquierda = QWidget(); izquierda.setLayout(columna(self.nombre, self.modelo, fila(self.ver, None), fila(self.b_piezas, None), self.motivo, fila(self.copiar, None), hueco=1)); izquierda.setMinimumWidth(180)
         self.t_base, self.t_llantas = etiqueta('', 'mini'), etiqueta('', 'mini')
         self.base, self.llantas = boton('', lambda: v.elige_base(n)), boton('', self.cambia_llantas)
         a, b = QWidget(), QWidget(); a.setFixedWidth(210); b.setFixedWidth(120)
@@ -183,7 +229,20 @@ class Fila(QWidget):
         f.addWidget(izquierda, 1, arriba)
         for w in (a, b, c, self.quitar):
             f.addWidget(w, 0, arriba)
-        self.setLayout(columna(f, linea())); self.pinta()
+        self.hueco = QVBoxLayout(); self.setLayout(columna(f, self.hueco, linea())); self.pinta()
+
+    def abre_piezas(self):
+        if self.caja_piezas:
+            self.caja_piezas.hide(); self.caja_piezas.deleteLater(); self.caja_piezas = None
+        else:
+            g, n = QGridLayout(), len(self.n); g.setHorizontalSpacing(18); g.setVerticalSpacing(6); g.setContentsMargins(0, 8, 0, 0)
+            for i, p in enumerate(self.piezas):
+                nombre = p[n:] if p.lower().startswith(self.n.lower()) else p
+                e = etiqueta(nombre.strip('_').replace('_', ' ') or p); e.setStyleSheet('font-size: 13px;'); e.setToolTip(p); g.addWidget(e, i // 4, i % 4)
+            for k in range(4):
+                g.setColumnStretch(k, 1)
+            self.caja_piezas = QWidget(); caja = columna(etiqueta(t('piezas_sub'), 'gris', ajusta=True), margen=(16, 0, 14, 18)); caja.addLayout(g); self.caja_piezas.setLayout(caja); self.hueco.addWidget(self.caja_piezas)
+        self.pinta()
 
     def eventFilter(self, o, e):
         if e.type() in (QEvent.Type.FocusIn, QEvent.Type.FocusOut):     # tambien se llega con el tabulador
@@ -213,6 +272,13 @@ class Fila(QWidget):
         if not self.nombre.hasFocus():
             self.nombre.setText(c['nombre']); self.nombre.setCursorPosition(0)
         self.t_base.setText(t('conduccion')); self.t_llantas.setText(t('llantas')); self.quitar.setText(t('quitar'))
+        piezas = self.v.garaje.piezas(self.n)
+        if piezas != self.piezas:
+            self.piezas = piezas
+            if self.caja_piezas:        # se cierra: ya no ensena lo que hay
+                return self.abre_piezas()
+        self.b_piezas.setText(('− ' if self.caja_piezas else '+ ') + (t('una_pieza') if len(piezas) == 1 else t('piezas', n=len(piezas)))); self.b_piezas.setVisible(bool(piezas))
+        corte = c.get('texturas', 0); self.ver.setText(t('ver') + (f' (−{corte} %)' if corte else ''))
         base = c['base'] or (c.get('base_usada') if c['estado'] == 'listo' else '')
         nombre = nucleo.BASES.get(base, base) if base else t('auto')
         self.base.setText(QFontMetrics(self.base.font()).elidedText(nombre, Qt.TextElideMode.ElideRight, 200)); self.base.setToolTip(nombre)
@@ -222,7 +288,7 @@ class Fila(QWidget):
         self.peso.setText(f"{c['peso'] >> 20} MB" if c['estado'] == 'listo' and c.get('peso') else '')
         self.motivo.setText(t(c['error'][0], **c['error'][1]) if mal and c['error'] else ''); self.motivo.setVisible(bool(mal and c['error']))
         self.copiar.setText(t('copiar')); self.copiar.setVisible(c['estado'] == 'error')
-        for w in (self.nombre, self.base, self.llantas, self.quitar):
+        for w in (self.nombre, self.ver, self.base, self.llantas, self.quitar):
             w.setEnabled(not self.v.ocupado)
 
 
@@ -252,6 +318,7 @@ class Ventana(QWidget):
     def dibuja(self):
         marca = QLabel("<span style='font-weight:600'>Moo</span><span style='font-weight:300'>Convert</span>"); marca.setStyleSheet('font-size: 24px;')
         self.b_idioma, self.b_ajustes = boton('', self.menu_idioma), boton('', self.ve_ajustes)
+        self.b_nueva, self.nueva = boton('', lambda: QDesktopServices.openUrl(QUrl(nucleo.DESCARGA)), 'suave'), None; self.b_nueva.hide()
         self.cuerpo = QStackedWidget()
         # sin coches
         self.coche, self.l_suelta, self.l_sub = Coche(), etiqueta('', tam=38, peso=300), etiqueta('', 'gris')
@@ -274,7 +341,7 @@ class Ventana(QWidget):
         self.b_reintentar = boton('', self.convierte)
         abajo.addWidget(self.mensaje, 1); abajo.addWidget(self.b_reintentar); abajo.addWidget(self.b_abrir); abajo.addWidget(self.b_fuerte)
         self.abajo = QWidget(); self.abajo.setLayout(columna(self.hilo, abajo)); self.abajo.setMinimumHeight(88)
-        self.setLayout(columna(fila(marca, None, self.b_idioma, self.b_ajustes, hueco=28, margen=(48, 28, 48, 18)), self.cuerpo, self.abajo))
+        self.setLayout(columna(fila(marca, None, self.b_nueva, self.b_idioma, self.b_ajustes, hueco=28, margen=(48, 28, 48, 18)), self.cuerpo, self.abajo))
 
     def rollo(self, dentro):
         r = QScrollArea(); r.setWidget(dentro); r.setWidgetResizable(True); r.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -282,13 +349,27 @@ class Ventana(QWidget):
         return r
 
     def textos(self):
+        self.b_nueva.setText(t('nueva', v=self.nueva)); self.b_nueva.setVisible(bool(self.nueva) and self.garaje.avisar)
         self.b_idioma.setText(textos.IDIOMAS[textos._idioma]); self.l_suelta.setText(t('suelta')); self.l_sub.setText(t('suelta_sub'))
         self.b_carpeta.setText(t('carpeta')); self.b_archivo.setText(t('archivo')); self.b_anadir.setText(t('anadir')); self.b_elegir.setText(t('elegir')); self.b_abrir.setText(t('abrir')); self.b_reintentar.setText(t('reintentar'))
         for f in self.filas.values():
             f.pinta()
+            if f.caja_piezas:       # se vuelve a hacer, en el idioma nuevo
+                f.abre_piezas(); f.abre_piezas()
         if self.cuerpo.currentWidget() is self.ajustes:
             self.monta_ajustes()
         self.dice(*(self.dicho or [None])); self.pie()
+
+    def mira_version(self):
+        """Pregunta a GitHub si hay una version mas nueva. No descarga nada ni manda nada de los coches."""
+        def hilo():
+            nueva = nucleo.version_nueva()
+            self.haz.emit(lambda: (setattr(self, 'nueva', nueva), self.textos()) if nueva else None)
+        if self.garaje.avisar:
+            threading.Thread(target=hilo, daemon=True).start()
+
+    def cambia_avisar(self):
+        self.garaje.avisar = not self.garaje.avisar; self.garaje.guarda(); self.textos(); self.mira_version()
 
     # ---- estado
 
@@ -355,7 +436,9 @@ class Ventana(QWidget):
 
     def metidos(self, r):
         nuevos, estaban, errores = r
-        if nuevos or not estaban:
+        if self.garaje.recogidas and not nuevos:
+            self.dice('piezas_metidas', {'n': self.garaje.recogidas})
+        elif nuevos or not estaban:
             self.dice('metidos', {'n': len(nuevos)})
         else:
             self.dice('estaban', {'d': ', '.join(estaban[:6]) + ('…' if len(estaban) > 6 else '')})
@@ -435,6 +518,71 @@ class Ventana(QWidget):
         busca.textChanged.connect(filtra); busca.returnPressed.connect(lambda: usa(caja.currentItem())); caja.itemClicked.connect(usa); caja.itemActivated.connect(lambda i: d.isVisible() and usa(i))
         d.caja.addWidget(busca); d.caja.addSpacing(6); d.caja.addWidget(caja); busca.setFocus(); d.open()
 
+    def ve_coche(self, n):
+        """El coche dibujado, y cuanto se aligeran sus texturas."""
+        if self.ocupado:
+            return
+        g = self.garaje; d = Dialogo(self, g.coches[n]['nombre'], t('ver_sub')); foto, texto = Imagen(), etiqueta('', 'gris', ajusta=True); texto.setMinimumHeight(36)
+        d.vista, d.corte, d.carpeta, d.abierto = nucleo.VISTAS[0], g.coches[n].get('texturas', 0), None, True; d.texturas, d.cual = [], 0
+
+        def cierra(*_):
+            d.abierto = False; d.deleteLater()
+        d.finished.connect(cierra)
+
+        def marca():
+            for grupo, puesto in ((d.vistas, d.vista), (d.cortes, d.corte)):
+                for clave, b in grupo.items():
+                    b.setStyleSheet(f"color: {ROJO if clave == puesto else TINTA};")
+            for b in (*d.cortes.values(), d.este, d.todos):
+                b.setEnabled(not self.ocupado)
+            d.vistas['texturas'].setEnabled(bool(d.texturas)); en_texturas = d.vista == 'texturas'
+            for b in (d.antes, d.despues):
+                b.setVisible(en_texturas); b.setEnabled(len(d.texturas) > 1)
+
+        def mira(vista):
+            d.vista = vista; marca()
+            if vista != 'texturas':
+                pie.setText(''); return foto.pon(d.carpeta and d.carpeta / f'{vista}.png')
+            nombre, a, b = d.texturas[d.cual]; mb = lambda x: f'{x[0]}×{x[1]}, {x[2] / (1 << 20):.1f} MB'
+            pie.setText(t('antes_despues', n=nombre, i=d.cual + 1, t=len(d.texturas), a=mb(a), b=mb(b)))
+            foto.pon(*(d.carpeta / f'texture-{d.cual}-{x}.png' for x in 'ab'))
+
+        def pasa(k):
+            d.cual = (d.cual + k) % len(d.texturas); mira('texturas')
+
+        def orden(corte):
+            try:
+                return g.vista(n, corte)
+            except nucleo.Fallo as e:       # se dice aqui, no detras de este dialogo
+                return e
+            except (OSError, ValueError) as e:      # disco lleno, un archivo en uso...
+                nucleo.anota('vista', repr(e)); return nucleo.Fallo('e_raro', d=str(e))
+
+        def llega(r):
+            if not d.abierto:
+                return
+            if isinstance(r, nucleo.Fallo):
+                d.carpeta, d.texturas = None, []; texto.setText(str(r))
+            else:
+                d.carpeta, (antes, despues), d.texturas = r; mb = lambda x: f'{x / (1 << 20):.0f}'
+                texto.setText(t('sin_texturas') if not antes else t('texturas_pesan', a=mb(antes), b=mb(despues), p=round(100 - 100 * despues / antes)) if d.corte else t('texturas_ahora', a=mb(antes)))
+            # en el coche casi no se nota: al aligerar se ensenan las texturas
+            d.cual = 0; mira('texturas' if d.texturas else nucleo.VISTAS[0] if d.vista == 'texturas' else d.vista)
+
+        def corta(corte):
+            d.corte = corte; texto.setText(t('dibujando')); self.trabaja(lambda: orden(corte), llega, 'vista'); marca()
+
+        def usa(nombres):
+            for k in nombres:
+                g.cambia(k, texturas=d.corte)
+            d.accept(); self.dice(); self.lista()
+        d.vistas = {v: boton(t('v_' + v), lambda v=v: mira(v)) for v in (*nucleo.VISTAS, 'texturas')}; d.antes, d.despues = boton('‹', lambda: pasa(-1)), boton('›', lambda: pasa(1)); pie = etiqueta('', 'mini'); pie.setMinimumHeight(16)
+        d.cortes = {c: boton(f'−{c} %' if c else t('sin_tocar'), lambda c=c: corta(c)) for c in nucleo.CORTES}
+        d.este, d.todos = boton(t('usar_este'), lambda: usa([n]), 'fuerte'), boton(t('usar_todos'), lambda: usa(list(g.coches)))
+        d.caja.addWidget(foto); d.caja.addSpacing(6); d.caja.addLayout(fila(None, d.antes, pie, d.despues, None, hueco=14)); d.caja.addSpacing(4); d.caja.addLayout(fila(None, *d.vistas.values(), None, hueco=30)); d.caja.addSpacing(14); d.caja.addWidget(linea()); d.caja.addSpacing(14)
+        d.caja.addLayout(fila(etiqueta(t('optimizar'), tam=15, peso=500), *d.cortes.values(), None, hueco=26)); d.caja.addSpacing(6); d.caja.addWidget(texto); d.caja.addSpacing(12)
+        d.caja.addLayout(fila(None, boton(t('cancelar'), d.reject), d.todos, d.este, hueco=26)); d.caja.setSizeConstraint(QVBoxLayout.SizeConstraint.SetFixedSize); d.open(); corta(d.corte)
+
     def elige_coches(self, despues=None):
         """Hay mas coches de los que admite el juego: se marca cuales entran."""
         g, caben = self.garaje, nucleo.MAX_COCHES
@@ -489,6 +637,7 @@ class Ventana(QWidget):
             parte(t('s_servidor'), t('s_servidor_sub'), t('cambiar'), self.cambia_servidor, servidor or ''),
             parte(t('s_ver'), t('s_ver_sub'), t('s_preparar'), lambda: self.trabaja(g.arregla_pc, lambda r: self.dice('arreglado'))),
             parte(t('s_quitar'), t('s_quitar_sub'), t('quitar'), lambda: self.trabaja(g.quita_del_servidor, lambda r: self.dice('quitados'))),
+            parte(t('s_version'), t('s_version_sub'), t('desactivar' if g.avisar else 'activar'), self.cambia_avisar),
             parte(t('s_informe'), t('s_informe_sub'), t('copiar'), self.copia_informe),
             20, etiqueta(f"MooConvert {nucleo.VERSION}. {t('creditos')}", 'mini', ajusta=True), None))
         self.caja_ajustes.addWidget(self.rollo(dentro))
@@ -560,5 +709,5 @@ if __name__ == '__main__':
         textos.pon_idioma('')
         d = Dialogo(None, t('ya_abierto')); d.caja.addLayout(fila(None, boton(t('entendido'), d.accept, 'fuerte'))); d.exec()
         sys.exit()
-    v = Ventana(sys.argv[1:]); barra_clara(v); v.show()
+    v = Ventana(sys.argv[1:]); barra_clara(v); v.show(); v.mira_version()
     sys.exit(app.exec())

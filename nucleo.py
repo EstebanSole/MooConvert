@@ -1,12 +1,12 @@
 """Motor de MooConvert: de coche de GTA V (FiveM) a recurso para VI:MP. Sin ventana, para poder probarlo aparte."""
 import concurrent.futures as cf
-import hashlib, json, os, re, shutil, subprocess, sys, threading
+import hashlib, json, os, re, shutil, subprocess, sys, threading, urllib.request, zlib
 from datetime import datetime
 from pathlib import Path
 
 from textos import t
 
-VERSION = '1.0.1'
+VERSION = '1.1.0'
 AQUI = Path(getattr(sys, '_MEIPASS', None) or Path(__file__).resolve().parent)   # en el .exe, lo de dentro
 MOTOR = AQUI / 'motor'
 SUFIJO = '_gta5'                    # lo pone el conversor al nombre de cada coche
@@ -16,6 +16,10 @@ SERIE = {'vimp_stream_max_file_mb': 64, 'vimp_stream_max_total_mb': 2048}   # li
 RECURSO = 'mooconvert'
 MARCA = '.mooconvert'               # solo se borran carpetas que llevan esta marca
 LISTA = 'lights_and_vehicleinfo.zmt'
+CORTES = (0, 25, 50, 75)            # cuanto se aligeran las texturas, en %
+VISTAS = ('quarter', 'side', 'rear', 'front')
+ULTIMA = 'https://api.github.com/repos/EstebanSole/MooConvert/releases/latest'
+DESCARGA = 'https://github.com/EstebanSole/MooConvert/releases/latest'      # fija: nunca se abre lo que diga la respuesta
 BASES = json.loads((MOTOR / 'bases.json').read_text('utf-8'))
 
 
@@ -118,6 +122,17 @@ def en_marcha(*programas):
     return any(f'"{p}"' in out for p in programas)
 
 
+def version_nueva():
+    """La ultima version publicada si es mas nueva que esta. Sin internet, o si algo falla, None: no es un error."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(ULTIMA, headers={'User-Agent': 'MooConvert'}), timeout=10) as r:
+            nueva = re.fullmatch(r'v?(\d+)\.(\d+)\.(\d+)', json.loads(r.read(1 << 20))['tag_name'])
+        nueva = [int(x) for x in nueva.groups()]
+        return '.'.join(map(str, nueva)) if nueva > [int(x) for x in VERSION.split('.')] else None
+    except Exception:
+        return None
+
+
 def carpeta_juego():
     try:
         cfg = Path(os.environ['APPDATA'], 'app.skuza.vodka', 'launcher-config.json')
@@ -150,6 +165,17 @@ def resumen(p):
         while b := f.read(1 << 20):
             h.update(b)
     return h.hexdigest()
+
+
+def con_ruedas(yft):
+    """Si el modelo lleva huesos de rueda: los llevan los coches y no las piezas de tuning. None si no se puede saber."""
+    try:
+        b = Path(yft).read_bytes()
+        if b[:4] != b'RSC7':
+            return None
+        return bool(re.search(rb'(?i)wheel_[lr][fmr]\d?\0', zlib.decompressobj(-15).decompress(b[16:], 512 << 20)))
+    except (OSError, zlib.error):
+        return None
 
 
 def lua(texto):
@@ -186,16 +212,19 @@ class Garaje:
         self.idioma = guardado.get('idioma') or ''
         self.montado = bool(guardado.get('montado')) and (self.salida / RECURSO / MARCA).is_file()
         self.puesto = self.montado and bool(guardado.get('puesto'))
+        self.avisar = guardado.get('avisar') is not False       # de versiones nuevas
         if guardado.get('servidor'):
             self.servidor = Path(guardado['servidor'])
         self.coches = {n: c for n, c in guardado.get('coches', {}).items() if (self.imports / n).is_dir()}
         for d in self.imports.iterdir():
             if d.is_dir() and not d.name.startswith('.') and d.name not in self.coches:
                 self._nuevo(d.name, {})
+        if self._agrupa():
+            self.guarda()
 
     def guarda(self):
         with self.cerrojo:
-            escribe(self.ficha, json.dumps({'juego': self.juego, 'idioma': self.idioma, 'montado': self.montado, 'puesto': self.puesto, 'servidor': str(self.servidor), 'coches': self.coches}, ensure_ascii=False, indent=1))
+            escribe(self.ficha, json.dumps({'juego': self.juego, 'idioma': self.idioma, 'montado': self.montado, 'puesto': self.puesto, 'servidor': str(self.servidor), 'avisar': self.avisar, 'coches': self.coches}, ensure_ascii=False, indent=1))
 
     def informe(self, n=None):
         """Lo que hace falta para avisar de un fallo: de un coche, o de todos los que han fallado."""
@@ -206,7 +235,7 @@ class Garaje:
         lineas = [f'MooConvert {VERSION} | Windows {".".join(map(str, sys.getwindowsversion()[:3]))} | {self.idioma or "-"}']
         for k in [n] if n else [k for k, c in self.coches.items() if c['estado'] == 'error']:
             c = self.coches[k]
-            lineas.append(f"\n{k + SUFIJO} | {c['estado']} | base: {c['base'] or 'auto'} | llantas: {c['llantas']}")
+            lineas.append(f"\n{k + SUFIJO} | {c['estado']} | base: {c['base'] or 'auto'} | llantas: {c['llantas']} | texturas: -{c.get('texturas', 0)} %")
             if c['error']:
                 lineas.append(f"{c['error'][0]}: {t(c['error'][0], **c['error'][1])}")
             carpeta = self.imports / k
@@ -227,11 +256,44 @@ class Garaje:
         if h.is_file():     # VI:MP no reparte la conduccion: se guarda para cuando se pueda
             os.replace(h, d / 'handling.meta.txt')
         self.montado = False
-        self.coches[n] = {'nombre': nombre_bonito(d, n, nombres), 'base': '', 'llantas': 'juego', 'estado': 'pendiente', 'error': ''}
+        shutil.rmtree(self.datos / 'vistas' / n, ignore_errors=True)
+        self.coches[n] = {'nombre': nombre_bonito(d, n, nombres), 'base': '', 'llantas': 'juego', 'texturas': 0, 'estado': 'pendiente', 'error': ''}
+
+    def piezas(self, n):
+        """Las piezas de tuning que van con un coche."""
+        return sorted(f.stem for f in (self.imports / n).glob('*.yft') if f.stem.lower() not in (n.lower(), n.lower() + '_hi'))
+
+    def _agrupa(self, juntos=()):
+        """Sin los datos del pack, cada pieza de tuning entra como un coche: se guarda con el suyo. Devuelve las que eran piezas.
+        El suyo es el que empieza igual o, si no, el unico coche que ha entrado con ella (juntos). Ante la duda se deja como esta."""
+        def suelta(n):
+            d = self.imports / n
+            return [f.name.lower() for f in d.iterdir() if f.suffix.lower() in ('.yft', '.ytd', '.meta')] == [n.lower() + '.yft']
+        sueltas = [n for n in self.coches if suelta(n)]
+        if not sueltas:
+            return []
+        ruedas = {n: con_ruedas(self.imports / n / f'{n}.yft') for n in self.coches if n in sueltas or n in juntos or any(s.lower().startswith(n.lower()) for s in sueltas)}
+        coches, hechas = [n for n, r in ruedas.items() if r], []
+        solo = [n for n in juntos if n not in sueltas or ruedas.get(n) is not False]
+        for s in sueltas:
+            if ruedas[s] is not False:
+                continue
+            suyos = [n for n in coches if s.lower().startswith(n.lower())] or (solo if s in juntos and len(solo) == 1 and solo[0] in coches else [])
+            if not suyos:
+                continue
+            n = max(suyos, key=len)
+            try:
+                os.replace(self.imports / s / f'{s}.yft', self.imports / n / f'{s}.yft')
+            except OSError:
+                continue
+            for d in (self.imports / s, self.datos / 'prepared' / (s + SUFIJO), self.datos / 'vistas' / s):
+                shutil.rmtree(d, ignore_errors=True)
+            self.coches.pop(s); self.coches[n].update(estado='pendiente', error=''); self.montado = False; hechas.append(s)
+        return hechas
 
     def mete(self, rutas):
         """Coche suelto o pack. Devuelve (nuevos, ya_estaban, errores). Un coche malo no estropea el resto."""
-        nuevos, estaban, errores, textos = [], [], [], []
+        nuevos, estaban, errores, textos, self.recogidas = [], [], [], [], 0
 
         def prueba(ruta, hondo=0):
             dudosos, fallo = [], None
@@ -261,6 +323,7 @@ class Garaje:
                 errores[antes:] = [x for x in errores[antes:] if x[1][0] != 'e_nada']
 
         for r in map(Path, rutas):
+            antes_nuevos, antes_estaban = len(nuevos), len(estaban)
             if r.exists():
                 # los comprimidos van solos; una carpeta llena de ellos se abre uno a uno
                 sueltos = [h for h in r.iterdir() if h.suffix.lower() in ('.zip', '.7z', '.rar')] if r.is_dir() else []
@@ -275,6 +338,8 @@ class Garaje:
             for n in nuevos:
                 if n not in self.coches:
                     self._nuevo(n, nombres)
+            piezas = self._agrupa({*nuevos[antes_nuevos:], *estaban[antes_estaban:]})
+            nuevos[:] = [n for n in nuevos if n not in piezas]; self.recogidas += len(piezas)
         self.guarda()
         # al probar las subcarpetas, un aviso puede salir dos veces o ser de un coche que al final ha entrado
         avisos = {clave for _, clave in AVISOS} | {'e_dudoso'}
@@ -284,7 +349,7 @@ class Garaje:
     def quita(self, nombres):
         for n in nombres:
             if n in self.coches:
-                for d in (self.imports / n, self.datos / 'prepared' / (n + SUFIJO)):
+                for d in (self.imports / n, self.datos / 'prepared' / (n + SUFIJO), self.datos / 'vistas' / n):
                     shutil.rmtree(d, ignore_errors=True)
                 self.coches.pop(n)
                 self.montado = False
@@ -292,7 +357,8 @@ class Garaje:
 
     def cambia(self, n, **opciones):
         c = self.coches[n]
-        rehacer = any(k in opciones and opciones[k] != c[k] for k in ('base', 'llantas'))
+        c.setdefault('texturas', 0)     # los de antes de la 1.1 no lo llevan
+        rehacer = any(k in opciones and opciones[k] != c[k] for k in ('base', 'llantas', 'texturas'))
         nombre = opciones.get('nombre', c['nombre']) != c['nombre']
         self.montado = self.montado and all(c[k] == v for k, v in opciones.items() if k != 'nombre')
         c.update(opciones)
@@ -331,7 +397,27 @@ class Garaje:
                 (d / archivo).unlink(missing_ok=True)
 
     def _motor(self, mods, n, accion):
-        return ejecuta(MOTOR / 'rageconv.exe', 'workshop', mods / 'stream' / 'vehicles', self.imports, n + SUFIJO, accion, self.ref)
+        return ejecuta(MOTOR / 'rageconv.exe', 'workshop', mods / 'stream' / 'vehicles', self.imports, n + SUFIJO, accion, self.ref,
+                       entorno={'RAGECONV_TEXTURE_CUT': str(self.coches[n].get('texturas', 0))})
+
+    def vista(self, n, corte=0):
+        """Dibuja el coche con las texturas asi de aligeradas. Devuelve la carpeta de las imagenes, lo que pesan las texturas
+        (antes y despues) y las que mas cambian: [nombre, [ancho, alto, bytes] de antes, lo mismo de despues], en texture-N-a.png y texture-N-b.png."""
+        final, d = self.datos / 'vistas' / n / str(corte), self.imports / n
+        ficha = final / 'vista.json'
+        if not ficha.is_file():
+            salida = ejecuta(MOTOR / 'rageconv.exe', 'gallery', d, entorno={'RAGECONV_TEXTURE_CUT': str(corte)})
+            m = re.search(r'(?m)^textures (\d+) (\d+)\s*$', salida)
+            (d / 'preview.png').unlink(missing_ok=True)
+            if not m or not all((d / 'preview' / f'{v}.png').is_file() for v in VISTAS):
+                raise Fallo('e_vista')
+            texturas = json.loads((d / 'preview' / 'textures.json').read_text('utf-8'))
+            shutil.rmtree(final, ignore_errors=True); final.mkdir(parents=True)
+            for v in (*VISTAS, *(f'texture-{i}-{x}' for i in range(len(texturas)) for x in 'ab')):
+                os.replace(d / 'preview' / f'{v}.png', final / f'{v}.png')
+            shutil.rmtree(d / 'preview', ignore_errors=True)
+            escribe(ficha, json.dumps([[int(m[1]), int(m[2])], texturas]))      # lo ultimo: sin esto, la vista no vale
+        return final, *json.loads(ficha.read_text('utf-8'))
 
     def convierte(self, avance=lambda n: None, a_la_vez=3):
         """Convierte lo pendiente y monta un unico recurso con todos. Devuelve el resumen."""
@@ -442,12 +528,20 @@ class Garaje:
         except UnicodeDecodeError:
             raise Fallo('e_cfg')
 
-    def _otros_con_lista(self):
-        """Recursos encendidos que traen su propia lista de vehiculos: solo puede haber una."""
+    def _otros(self):
+        """Las carpetas de los demas recursos encendidos."""
         lineas = re.findall(r"""(?mi)^[ \t]*(?:ensure|start|restart)[ \t]+(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"']+))""", self._lee_cfg())
         activos = {''.join(x) for x in lineas} - {RECURSO}
         carpetas = {a: busca_recurso(self.servidor / 'resources', a) for a in sorted(activos)}
-        return [a for a, d in carpetas.items() if d and next(d.glob(f'stream/**/{LISTA}'), None)]
+        return {a: d for a, d in carpetas.items() if d}
+
+    def _reparte(self, recurso):
+        """Los archivos que un recurso manda a los jugadores."""
+        return [f for f in (recurso / 'stream').rglob('*') if f.is_file() and f.suffix.lower() not in ('.md', '.txt', '.ini')]
+
+    def _otros_con_lista(self):
+        """Los que traen su propia lista de vehiculos: solo puede haber una."""
+        return [a for a, d in self._otros().items() if next(d.glob(f'stream/**/{LISTA}'), None)]
 
     def _menu(self, coches):
         admin = self.servidor / 'resources' / 'nox-admin'
@@ -488,15 +582,23 @@ class Garaje:
         destino = self.servidor / 'resources' / RECURSO
         if destino.exists() and not (destino / MARCA).is_file():
             raise Fallo('e_ajena', d=str(destino))
+        # si algo se pasa de lo que acepta el lanzador de VI:MP, no puede entrar nadie: se dice antes de tocar nada
+        mios = self._reparte(hecho)
+        pesos = [f.stat().st_size for f in mios]
+        if max(pesos) > MAX_ARCHIVO:
+            raise Fallo('a_archivo', d=mios[pesos.index(max(pesos))].name)
+        # el total es el de todo el servidor: si no llega, VI:MP deja fuera lo ultimo, que son estos coches
+        total = sum(pesos) + sum(f.stat().st_size for d in self._otros().values() for f in self._reparte(d))
+        if total > MAX_TOTAL:
+            raise Fallo('e_total', gb=f'{total / (1 << 30):.1f}', m=MAX_TOTAL >> 30)
         nuevo = self.datos / 'para-el-servidor'
         shutil.rmtree(nuevo, ignore_errors=True)
         shutil.copytree(hecho, nuevo)
         cambia_carpeta(nuevo, destino)
         dentro = self._dentro()
         self._menu(dentro)
-        pesos = [f.stat().st_size for f in (destino / 'stream').rglob('*') if f.is_file()]
-        # con margen: los demas recursos tambien pueden repartir archivos
-        self._cfg(True, {'vimp_stream_max_file_mb': (max(pesos) >> 20) + 1, 'vimp_stream_max_total_mb': (sum(pesos) >> 20) + 200})
+        self._cfg(True, {'vimp_stream_max_file_mb': min((max(pesos) >> 20) + 1, MAX_ARCHIVO >> 20),
+                         'vimp_stream_max_total_mb': min((total >> 20) + 200, MAX_TOTAL >> 20)})
         self.puesto = True
         self.guarda()
         return dentro

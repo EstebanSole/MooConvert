@@ -51,6 +51,12 @@ Click a car to rename it, choose its wheels (its own or from the game) or pick t
 
 ![Settings](images/settings.png)
 
+Tuning parts are not listed as cars: they are in a drop-down under their car and do not count towards the limit.
+
+**View and optimize**, under each car, shows it drawn and lets you make its textures 25, 50 or 75% lighter, for that car or for all of them. Uncompressed textures are compressed first, which hardly shows; only if that is not enough do the largest ones lose resolution. With three test cars, the resource went from 607 MB to 475, 387 and 298.
+
+On start it asks GitHub whether there is a new version and, if so, says it at the top. It downloads nothing and sends nothing about your cars, and you can turn it off in **Settings**. It uses the internet for nothing else.
+
 **VI:MP 0.3.9** does not load new cars; this is fixed from beta 0.3.10. To see them on your own PC, join your server once, leave, close the game and press **Settings > Prepare my PC**. Other players on 0.3.9 will not see them.
 
 ## Limits
@@ -66,13 +72,13 @@ Click a car to rename it, choose its wheels (its own or from the game) or pick t
 
 ## Build
 
-With Rust, Visual Studio Build Tools (C++) and Python 3.10 or later:
+With Rust, Visual Studio Build Tools (C++), Git and Python 3.10 or later:
 
 ```powershell
 pwsh -File construir.ps1
 ```
 
-It downloads Vehicle Workshop 0.1.7, compiles it unmodified and leaves the program in `obra/dist/MooConvert.exe`.
+It downloads Vehicle Workshop 0.1.7, applies `motor/texturas.patch` (lighter textures), compiles it and leaves the program in `obra/dist/MooConvert.exe`.
 
 | File | What it is |
 |---|---|

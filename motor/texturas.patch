@@ -1,0 +1,333 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index b6df2b4..263daa3 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -201,6 +201,12 @@ version = "0.2.191"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+ 
++[[package]]
++name = "libm"
++version = "0.2.16"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
++
+ [[package]]
+ name = "libz-sys"
+ version = "1.1.33"
+@@ -324,6 +330,7 @@ dependencies = [
+  "serde_json",
+  "sha2",
+  "tempfile",
++ "texpresso",
+  "texture2ddecoder",
+ ]
+ 
+@@ -473,6 +480,15 @@ dependencies = [
+  "windows-sys",
+ ]
+ 
++[[package]]
++name = "texpresso"
++version = "2.0.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "8550677e2259d675a7841cb1403db35f330cc9e58674c8c5caa12dd12c51dc71"
++dependencies = [
++ "libm",
++]
++
+ [[package]]
+ name = "texture2ddecoder"
+ version = "0.1.2"
+diff --git a/crates/rageconv/Cargo.toml b/crates/rageconv/Cargo.toml
+index e0be430..6cc474d 100644
+--- a/crates/rageconv/Cargo.toml
++++ b/crates/rageconv/Cargo.toml
+@@ -26,3 +26,4 @@ tempfile = "3"
+ serde = { version = "1", features = ["derive"] }
+ memchr = "2"
+ png = "0.18"
++texpresso = "2.0.2"
+diff --git a/crates/rageconv/src/package/install.rs b/crates/rageconv/src/package/install.rs
+index cd8f0bd..baf974e 100644
+--- a/crates/rageconv/src/package/install.rs
++++ b/crates/rageconv/src/package/install.rs
+@@ -513,6 +513,11 @@ fn stamp_with(
+     if wheel_choice == wheels::Wheels::Stock {
+         hash.update(wheels::CHOICE.as_bytes());
+     }
++    let cut = rageconv::textures::cut::percent();
++    if cut > 0 {
++        hash.update(b"texture_cut");
++        hash.update(cut.to_le_bytes());
++    }
+     Ok(digest(&hash.finalize()))
+ }
+ // Publish settings on the import volume with the same rollback as the package.
+diff --git a/crates/rageconv/src/preview.rs b/crates/rageconv/src/preview.rs
+index cbd4527..5b24bd3 100644
+--- a/crates/rageconv/src/preview.rs
++++ b/crates/rageconv/src/preview.rs
+@@ -713,6 +713,36 @@ pub fn run(folder: &Path) -> Result<()> {
+             }
+         }
+     }
++    // Show the car with the textures the converter would make lighter, and say what they weigh before and after.
++    // From a distance the car hardly changes, so the textures that lose most are also kept as pictures of their own.
++    let mut compared = vec![];
++    {
++        use rageconv::textures::cut;
++        let used: std::collections::HashSet<String> = d.shaders.iter().flat_map(|s| &s.params)
++            .filter(|p| matches!(p.name.as_deref(), Some("DiffuseSampler" | "BumpSampler" | "SpecSampler")))
++            .filter_map(|p| Some(p.value.get("name")?.as_str()?.to_lowercase())).collect();
++        let mut maps: Vec<_> = assets.keys().filter(|n| used.contains(*n)).cloned().collect();
++        maps.sort();
++        let all: Vec<_> = maps.iter().map(|n| &assets[n]).collect();
++        let steps = cut::plan(&all, cut::percent());
++        let sum = |steps: &[cut::Step]| all.iter().zip(steps).map(|(t, s)| cut::weight(t, *s)).sum::<usize>();
++        println!("textures {} {}", sum(&vec![Default::default(); all.len()]), sum(&steps));
++        let mut order: Vec<_> = (0..all.len()).filter(|&i| steps[i] != Default::default()).collect();
++        order.sort_by_key(|&i| std::cmp::Reverse((steps[i].drop, cut::weight(all[i], Default::default()) - cut::weight(all[i], steps[i]))));
++        order.truncate(8);
++        let picture = |t: &Texture| -> Result<_> {
++            let rgba = decode_rgba(&t.mips[0], t.width as usize, t.height as usize, t.dxgi_format).map_err(|e| e.to_string())?.data;
++            let rgb: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
++            Ok((t.width, t.height, cut::weight(t, Default::default()), rgb))
++        };
++        let before = order.iter().map(|&i| picture(all[i])).collect::<Result<Vec<_>>>()?;
++        for (n, step) in maps.iter().zip(steps) {
++            cut::apply(assets.get_mut(n).unwrap(), step)?;
++        }
++        for (i, b) in order.into_iter().zip(before) {
++            compared.push((maps[i].clone(), b, picture(&assets[&maps[i]])?));
++        }
++    }
+     let layers = rageconv::materials::mapping::paint_layers(d, &assets);
+     let removed = rageconv::convert::extras::resolve_paint_overlap(d, &layers);
+     if removed > 0 { eprintln!("Omitted {removed} duplicate faces under painted panels"); }
+@@ -911,6 +941,13 @@ pub fn run(folder: &Path) -> Result<()> {
+         let f = f?;
+         fs::rename(f.path(), gallery.join(f.file_name()))?
+     }
++    let mut list = vec![];
++    for (i, (name, a, b)) in compared.iter().enumerate() {
++        save_rgb(&gallery.join(format!("texture-{i}-a.png")), &a.3, a.0 as u32, a.1 as u32)?;
++        save_rgb(&gallery.join(format!("texture-{i}-b.png")), &b.3, b.0 as u32, b.1 as u32)?;
++        list.push(serde_json::json!([name, [a.0, a.1, a.2], [b.0, b.1, b.2]]));
++    }
++    fs::write(gallery.join("textures.json"), serde_json::to_vec(&list)?)?;
+     fs::copy(gallery.join("quarter-card.png"), folder.join("preview.png"))?;
+     Ok(())
+ }
+diff --git a/crates/rageconv/src/textures/cut.rs b/crates/rageconv/src/textures/cut.rs
+new file mode 100644
+index 0000000..4794d14
+--- /dev/null
++++ b/crates/rageconv/src/textures/cut.rs
+@@ -0,0 +1,163 @@
++//! MooConvert: makes a car lighter without touching what is already compressed. Textures stored as plain pixels are
++//! compressed first, which hardly shows. Only if that is not enough are the largest mip levels left out: the next
++//! level is already in the file, so only sharpness up close is lost.
++use super::decode::decode_rgba;
++use crate::ir::Texture;
++use sha2::{Digest, Sha256};
++use std::{collections::HashMap, sync::Mutex};
++use texpresso::{Algorithm, Format, Params};
++
++pub const ENV: &str = "RAGECONV_TEXTURE_CUT";
++/// No texture goes below this side.
++const SMALLEST: i64 = 512;
++
++/// How much of the texture weight to leave out, in percent. 0: nothing.
++pub fn percent() -> usize {
++    std::env::var(ENV).ok().and_then(|s| s.trim().parse().ok()).filter(|p| *p <= 90).unwrap_or(0)
++}
++
++/// What is done to one texture.
++#[derive(Debug, Default, Clone, Copy, PartialEq)]
++pub struct Step {
++    pub pack: Option<Format>,
++    pub drop: usize,
++}
++
++fn blocks(t: &Texture, level: usize) -> usize {
++    ((t.width >> level).max(1) as usize).div_ceil(4) * ((t.height >> level).max(1) as usize).div_ceil(4)
++}
++
++pub fn weight(t: &Texture, s: Step) -> usize {
++    (s.drop..t.mips.len()).map(|i| s.pack.map_or(t.mips[i].len(), |f| blocks(t, i) * f.block_size())).sum()
++}
++
++fn plate(t: &Texture) -> bool {
++    t.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case("rvc_plate"))
++}
++
++/// The compressed format for a texture of plain pixels. Without transparency it takes half the space.
++fn packed(t: &Texture) -> Option<Format> {
++    let plain = matches!(t.dxgi_format, 28 | 29 | 87 | 91) && t.depth <= 1 && !plate(t)
++        && t.width >= 64 && t.height >= 64 && t.width % 4 == 0 && t.height % 4 == 0;
++    plain.then(|| if t.mips.iter().all(|m| m.chunks_exact(4).all(|p| p[3] == 255)) { Format::Bc1 } else { Format::Bc3 })
++}
++
++fn can_drop(t: &Texture, s: Step) -> bool {
++    let (w, h) = (t.width >> (s.drop + 1), t.height >> (s.drop + 1));
++    !plate(t) && t.depth <= 1 && s.drop + 1 < t.mips.len() && w.min(h) >= SMALLEST && w % 4 == 0 && h % 4 == 0
++}
++
++/// What to do to each texture. In each phase the largest savings go first, and the last step is the smallest that is
++/// enough, so a car does not lose more than it was asked to.
++pub fn plan(textures: &[&Texture], percent: usize) -> Vec<Step> {
++    let mut steps = vec![Step::default(); textures.len()];
++    let mut missing = textures.iter().map(|t| weight(t, Step::default())).sum::<usize>() * percent / 100;
++    if missing == 0 {
++        return steps;
++    }
++    let formats: Vec<_> = textures.iter().map(|t| packed(t)).collect();
++    for packing in [true, false] {
++        while missing > 0 {
++            let options: Vec<_> = textures.iter().enumerate().filter_map(|(i, t)| {
++                let s = steps[i];
++                let next = if packing {
++                    formats[i].filter(|_| s.pack.is_none()).map(|f| Step { pack: Some(f), ..s })?
++                } else {
++                    can_drop(t, s).then_some(Step { drop: s.drop + 1, ..s })?
++                };
++                Some((weight(t, s).saturating_sub(weight(t, next)), i, next))
++            }).collect();
++            let enough = options.iter().filter(|o| o.0 >= missing).min_by_key(|o| (o.0, o.1));
++            let Some(&(saved, i, next)) = enough.or_else(|| options.iter().max_by_key(|o| (o.0, o.1))) else { break };
++            steps[i] = next;
++            missing = missing.saturating_sub(saved);
++        }
++    }
++    steps
++}
++
++/// Each distance version of a car carries the same textures: they are compressed once.
++static DONE: Mutex<Option<HashMap<([u8; 32], bool), Vec<u8>>>> = Mutex::new(None);
++
++fn pack(t: &Texture, level: usize, format: Format) -> Result<Vec<u8>, String> {
++    let (w, h) = ((t.width >> level).max(1) as usize, (t.height >> level).max(1) as usize);
++    let mut hash = Sha256::new();
++    hash.update([w, h, t.dxgi_format as usize].map(usize::to_le_bytes).concat());
++    hash.update(&t.mips[level]);
++    let key = (hash.finalize().into(), format == Format::Bc1);
++    if let Some(done) = DONE.lock().unwrap().as_ref().and_then(|d| d.get(&key)) {
++        return Ok(done.clone());
++    }
++    let rgba = decode_rgba(&t.mips[level], w, h, t.dxgi_format).map_err(|e| e.to_string())?.data;
++    let mut out = vec![0; format.compressed_size(w, h)];
++    format.compress(&rgba, w, h, Params { algorithm: Algorithm::ClusterFit, ..Default::default() }, &mut out);
++    DONE.lock().unwrap().get_or_insert_default().insert(key, out.clone());
++    Ok(out)
++}
++
++pub fn apply(t: &mut Texture, s: Step) -> Result<(), String> {
++    if let Some(format) = s.pack {
++        t.mips = (0..t.mips.len()).map(|i| if i < s.drop { Ok(vec![]) } else { pack(t, i, format) }).collect::<Result<_, _>>()?;
++        let srgb = matches!(t.dxgi_format, 29 | 91);
++        t.dxgi_format = if format == Format::Bc1 { 71 } else { 77 } + srgb as i64;
++    }
++    if s.drop > 0 {
++        t.mips.drain(..s.drop);
++        t.width >>= s.drop;
++        t.height >>= s.drop;
++        t.mip_count = t.mips.len() as i64;
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// A texture with all its levels: plain pixels (87) or BC3 (77).
++    fn texture(name: &str, side: i64, dxgi_format: i64, pixel: [u8; 4]) -> Texture {
++        let mips: Vec<Vec<u8>> = (0..).map(|i| side >> i).take_while(|s| *s >= 1).map(|s| {
++            if dxgi_format == 87 { pixel.repeat((s * s) as usize) } else { vec![0; (s as usize).div_ceil(4).pow(2) * 16] }
++        }).collect();
++        Texture { name: Some(name.into()), width: side, height: side, depth: 1, dxgi_format, mip_count: mips.len() as i64, mips, ..Default::default() }
++    }
++
++    fn cut(all: &[Texture], percent: usize) -> (Vec<Step>, usize) {
++        let all: Vec<_> = all.iter().collect();
++        let steps = plan(&all, percent);
++        let left: usize = all.iter().zip(&steps).map(|(t, s)| weight(t, *s)).sum();
++        let total: usize = all.iter().map(|t| weight(t, Step::default())).sum();
++        (steps, 100 - left * 100 / total)
++    }
++
++    #[test]
++    fn compresses_before_losing_resolution() {
++        let all = [texture("plain", 1024, 87, [9, 9, 9, 100]), texture("ready", 2048, 77, [0; 4])];
++        assert_eq!(cut(&all, 0).0, [Step::default(); 2]);
++        assert_eq!(cut(&all, 25).0, [Step { pack: Some(Format::Bc3), drop: 0 }, Step::default()]);
++        let (steps, saved) = cut(&all, 75);
++        assert!(saved >= 75 && steps[0].pack == Some(Format::Bc3) && steps[1].drop > 0);
++    }
++
++    #[test]
++    fn small_textures_and_plates_stay() {
++        assert_eq!(cut(&[texture("a", 512, 77, [0; 4]), texture("rvc_plate", 1024, 87, [0; 4])], 75).0, [Step::default(); 2]);
++    }
++
++    #[test]
++    fn what_is_left_is_a_whole_texture() {
++        for (alpha, format, block) in [(255, 71, 8), (90, 77, 16)] {
++            let mut t = texture("a", 1024, 87, [10, 120, 230, alpha]);
++            let s = Step { pack: packed(&t), drop: 1 };
++            let expected = weight(&t, s);
++            apply(&mut t, s).unwrap();
++            assert_eq!((t.width, t.dxgi_format, t.mip_count, t.mips[0].len()), (512, format, 10, 128 * 128 * block));
++            assert_eq!(t.mips.iter().map(Vec::len).sum::<usize>(), expected);
++            for (level, side) in [(0, 512), (8, 2), (9, 1)] {
++                let p = decode_rgba(&t.mips[level], side, side, t.dxgi_format).unwrap().data;
++                // 87 is stored blue first
++                assert!(p[..4].iter().zip([230u8, 120, 10, alpha]).all(|(a, b)| a.abs_diff(b) <= 6), "{:?}", &p[..4]);
++            }
++        }
++    }
++}
+diff --git a/crates/rageconv/src/textures/embed.rs b/crates/rageconv/src/textures/embed.rs
+index 4fcf4e3..137d23b 100644
+--- a/crates/rageconv/src/textures/embed.rs
++++ b/crates/rageconv/src/textures/embed.rs
+@@ -439,17 +439,26 @@ pub fn embed_textures(graph: &mut Graph, textures: &[ir::Texture], only_referenc
+         .filter(|n| n.part == Part::Gpu)
+         .map(|n| (n.size() + GPU_ALIGN - 1) & !(GPU_ALIGN - 1))
+         .sum();
++    let mut shrunk: HashMap<u32, ir::Texture> = HashMap::new();
++    let cut = super::cut::percent();
++    if cut > 0 {
++        let all: Vec<_> = order.iter().map(|jh| &textures[chosen[jh].0]).collect();
++        for (jh, step) in order.iter().zip(super::cut::plan(&all, cut)).filter(|(_, step)| *step != Default::default()) {
++            let mut t = textures[chosen[jh].0].clone();
++            super::cut::apply(&mut t, step)?;
++            shrunk.insert(*jh, t);
++        }
++    }
+     let mut tiled_sizes: HashMap<u32, usize> = HashMap::new();
+     let mut total_tex_gpu = 0usize;
+     for &jh in &order {
+-        let t = &textures[chosen[&jh].0];
++        let t = shrunk.get(&jh).unwrap_or(&textures[chosen[&jh].0]);
+         let nm = if t.mip_count != 0 { t.mip_count as usize } else { t.mips.len() };
+         let (_, sz, _) = chain_levels(t.width, t.height, t.dxgi_format, nm)?;
+         let aligned = (sz + GPU_ALIGN - 1) & !(GPU_ALIGN - 1);
+         tiled_sizes.insert(jh, aligned);
+         total_tex_gpu += aligned;
+     }
+-    let mut shrunk: HashMap<u32, ir::Texture> = HashMap::new();
+     if existing_gpu + total_tex_gpu > GPU_BUDGET {
+         let mut shrunk_count = 0usize;
+         while existing_gpu + total_tex_gpu > GPU_BUDGET {
+diff --git a/crates/rageconv/src/textures/mod.rs b/crates/rageconv/src/textures/mod.rs
+index ae4e5c2..5b134c3 100644
+--- a/crates/rageconv/src/textures/mod.rs
++++ b/crates/rageconv/src/textures/mod.rs
+@@ -1,4 +1,5 @@
+ //! Port of rageconv/textures/.
++pub mod cut;
+ pub mod decode;
+ pub mod embed;
+ pub mod embedded;
