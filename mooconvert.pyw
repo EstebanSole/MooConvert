@@ -4,7 +4,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QLockFile, QPointF, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QFontMetrics, QIcon, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMenu, QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -212,8 +212,9 @@ class Fila(QWidget):
         self.nombre.editingFinished.connect(self.renombra)
         self.modelo, self.motivo = etiqueta(n + nucleo.SUFIJO, 'gris'), etiqueta('', 'error', ajusta=True)
         self.ver = boton('', lambda: v.ve_coche(n)); self.ver.setStyleSheet('font-size: 13px;')
+        self.b_piezas = boton('', self.abre_piezas); self.b_piezas.setStyleSheet(f'color: {GRIS}; font-size: 13px;'); self.piezas, self.caja_piezas = [], None
         self.motivo.hide(); self.copiar = boton('', lambda: v.copia_informe(n)); self.copiar.setStyleSheet(f'color: {GRIS}; font-size: 13px;'); self.copiar.hide()
-        izquierda = QWidget(); izquierda.setLayout(columna(self.nombre, self.modelo, fila(self.ver, None), self.motivo, fila(self.copiar, None), hueco=1)); izquierda.setMinimumWidth(180)
+        izquierda = QWidget(); izquierda.setLayout(columna(self.nombre, self.modelo, fila(self.ver, None), fila(self.b_piezas, None), self.motivo, fila(self.copiar, None), hueco=1)); izquierda.setMinimumWidth(180)
         self.t_base, self.t_llantas = etiqueta('', 'mini'), etiqueta('', 'mini')
         self.base, self.llantas = boton('', lambda: v.elige_base(n)), boton('', self.cambia_llantas)
         a, b = QWidget(), QWidget(); a.setFixedWidth(210); b.setFixedWidth(120)
@@ -228,7 +229,20 @@ class Fila(QWidget):
         f.addWidget(izquierda, 1, arriba)
         for w in (a, b, c, self.quitar):
             f.addWidget(w, 0, arriba)
-        self.setLayout(columna(f, linea())); self.pinta()
+        self.hueco = QVBoxLayout(); self.setLayout(columna(f, self.hueco, linea())); self.pinta()
+
+    def abre_piezas(self):
+        if self.caja_piezas:
+            self.caja_piezas.hide(); self.caja_piezas.deleteLater(); self.caja_piezas = None
+        else:
+            g, n = QGridLayout(), len(self.n); g.setHorizontalSpacing(18); g.setVerticalSpacing(6); g.setContentsMargins(0, 8, 0, 0)
+            for i, p in enumerate(self.piezas):
+                nombre = p[n:] if p.lower().startswith(self.n.lower()) else p
+                e = etiqueta(nombre.strip('_').replace('_', ' ') or p); e.setStyleSheet('font-size: 13px;'); e.setToolTip(p); g.addWidget(e, i // 4, i % 4)
+            for k in range(4):
+                g.setColumnStretch(k, 1)
+            self.caja_piezas = QWidget(); caja = columna(etiqueta(t('piezas_sub'), 'gris', ajusta=True), margen=(16, 0, 14, 18)); caja.addLayout(g); self.caja_piezas.setLayout(caja); self.hueco.addWidget(self.caja_piezas)
+        self.pinta()
 
     def eventFilter(self, o, e):
         if e.type() in (QEvent.Type.FocusIn, QEvent.Type.FocusOut):     # tambien se llega con el tabulador
@@ -258,6 +272,12 @@ class Fila(QWidget):
         if not self.nombre.hasFocus():
             self.nombre.setText(c['nombre']); self.nombre.setCursorPosition(0)
         self.t_base.setText(t('conduccion')); self.t_llantas.setText(t('llantas')); self.quitar.setText(t('quitar'))
+        piezas = self.v.garaje.piezas(self.n)
+        if piezas != self.piezas:
+            self.piezas = piezas
+            if self.caja_piezas:        # se cierra: ya no ensena lo que hay
+                return self.abre_piezas()
+        self.b_piezas.setText(('− ' if self.caja_piezas else '+ ') + (t('una_pieza') if len(piezas) == 1 else t('piezas', n=len(piezas)))); self.b_piezas.setVisible(bool(piezas))
         corte = c.get('texturas', 0); self.ver.setText(t('ver') + (f' (−{corte} %)' if corte else ''))
         base = c['base'] or (c.get('base_usada') if c['estado'] == 'listo' else '')
         nombre = nucleo.BASES.get(base, base) if base else t('auto')
@@ -334,6 +354,8 @@ class Ventana(QWidget):
         self.b_carpeta.setText(t('carpeta')); self.b_archivo.setText(t('archivo')); self.b_anadir.setText(t('anadir')); self.b_elegir.setText(t('elegir')); self.b_abrir.setText(t('abrir')); self.b_reintentar.setText(t('reintentar'))
         for f in self.filas.values():
             f.pinta()
+            if f.caja_piezas:       # se vuelve a hacer, en el idioma nuevo
+                f.abre_piezas(); f.abre_piezas()
         if self.cuerpo.currentWidget() is self.ajustes:
             self.monta_ajustes()
         self.dice(*(self.dicho or [None])); self.pie()
@@ -414,7 +436,9 @@ class Ventana(QWidget):
 
     def metidos(self, r):
         nuevos, estaban, errores = r
-        if nuevos or not estaban:
+        if self.garaje.recogidas and not nuevos:
+            self.dice('piezas_metidas', {'n': self.garaje.recogidas})
+        elif nuevos or not estaban:
             self.dice('metidos', {'n': len(nuevos)})
         else:
             self.dice('estaban', {'d': ', '.join(estaban[:6]) + ('…' if len(estaban) > 6 else '')})

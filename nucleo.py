@@ -1,6 +1,6 @@
 """Motor de MooConvert: de coche de GTA V (FiveM) a recurso para VI:MP. Sin ventana, para poder probarlo aparte."""
 import concurrent.futures as cf
-import hashlib, json, os, re, shutil, subprocess, sys, threading, urllib.request, zipfile
+import hashlib, json, os, re, shutil, subprocess, sys, threading, urllib.request, zipfile, zlib
 from datetime import datetime
 from pathlib import Path
 
@@ -167,6 +167,17 @@ def resumen(p):
     return h.hexdigest()
 
 
+def con_ruedas(yft):
+    """Si el modelo lleva huesos de rueda: los llevan los coches y no las piezas de tuning. None si no se puede saber."""
+    try:
+        b = Path(yft).read_bytes()
+        if b[:4] != b'RSC7':
+            return None
+        return bool(re.search(rb'(?i)wheel_[lr][fmr]\d?\0', zlib.decompressobj(-15).decompress(b[16:], 512 << 20)))
+    except (OSError, zlib.error):
+        return None
+
+
 def lua(texto):
     texto = ''.join(c for c in texto if c.isprintable())
     return "'" + texto.replace('\\', '\\\\').replace("'", "\\'") + "'"
@@ -208,6 +219,8 @@ class Garaje:
         for d in self.imports.iterdir():
             if d.is_dir() and not d.name.startswith('.') and d.name not in self.coches:
                 self._nuevo(d.name, {})
+        if self._agrupa():
+            self.guarda()
 
     def guarda(self):
         with self.cerrojo:
@@ -246,9 +259,41 @@ class Garaje:
         shutil.rmtree(self.datos / 'vistas' / n, ignore_errors=True)
         self.coches[n] = {'nombre': nombre_bonito(d, n, nombres), 'base': '', 'llantas': 'juego', 'texturas': 0, 'estado': 'pendiente', 'error': ''}
 
+    def piezas(self, n):
+        """Las piezas de tuning que van con un coche."""
+        return sorted(f.stem for f in (self.imports / n).glob('*.yft') if f.stem.lower() not in (n.lower(), n.lower() + '_hi'))
+
+    def _agrupa(self, juntos=()):
+        """Sin los datos del pack, cada pieza de tuning entra como un coche: se guarda con el suyo. Devuelve las que eran piezas.
+        El suyo es el que empieza igual o, si no, el unico coche que ha entrado con ella (juntos). Ante la duda se deja como esta."""
+        def suelta(n):
+            d = self.imports / n
+            return [f.name.lower() for f in d.iterdir() if f.suffix.lower() in ('.yft', '.ytd', '.meta')] == [n.lower() + '.yft']
+        sueltas = [n for n in self.coches if suelta(n)]
+        if not sueltas:
+            return []
+        ruedas = {n: con_ruedas(self.imports / n / f'{n}.yft') for n in self.coches if n in sueltas or n in juntos or any(s.lower().startswith(n.lower()) for s in sueltas)}
+        coches, hechas = [n for n, r in ruedas.items() if r], []
+        solo = [n for n in juntos if n not in sueltas or ruedas.get(n) is not False]
+        for s in sueltas:
+            if ruedas[s] is not False:
+                continue
+            suyos = [n for n in coches if s.lower().startswith(n.lower())] or (solo if s in juntos and len(solo) == 1 and solo[0] in coches else [])
+            if not suyos:
+                continue
+            n = max(suyos, key=len)
+            try:
+                os.replace(self.imports / s / f'{s}.yft', self.imports / n / f'{s}.yft')
+            except OSError:
+                continue
+            for d in (self.imports / s, self.datos / 'prepared' / (s + SUFIJO), self.datos / 'vistas' / s):
+                shutil.rmtree(d, ignore_errors=True)
+            self.coches.pop(s); self.coches[n].update(estado='pendiente', error=''); self.montado = False; hechas.append(s)
+        return hechas
+
     def mete(self, rutas):
         """Coche suelto o pack. Devuelve (nuevos, ya_estaban, errores). Un coche malo no estropea el resto."""
-        nuevos, estaban, errores = [], [], []
+        nuevos, estaban, errores, self.recogidas = [], [], [], 0
 
         def prueba(ruta, hondo=0):
             dudosos, fallo = [], None
@@ -278,6 +323,7 @@ class Garaje:
                 errores[antes:] = [x for x in errores[antes:] if x[1][0] != 'e_nada']
 
         for r in map(Path, rutas):
+            antes_nuevos, antes_estaban = len(nuevos), len(estaban)
             if r.exists():
                 # los comprimidos van solos; una carpeta llena de ellos se abre uno a uno
                 sueltos = [h for h in r.iterdir() if h.suffix.lower() in ('.zip', '.7z', '.rar')] if r.is_dir() else []
@@ -292,6 +338,8 @@ class Garaje:
             for n in nuevos:
                 if n not in self.coches:
                     self._nuevo(n, nombres)
+            piezas = self._agrupa({*nuevos[antes_nuevos:], *estaban[antes_estaban:]})
+            nuevos[:] = [n for n in nuevos if n not in piezas]; self.recogidas += len(piezas)
         self.guarda()
         # al probar las subcarpetas, un aviso puede salir dos veces o ser de un coche que al final ha entrado
         avisos = {clave for _, clave in AVISOS} | {'e_dudoso'}

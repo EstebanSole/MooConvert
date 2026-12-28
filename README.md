@@ -51,6 +51,8 @@ Click a car to rename it, choose its wheels (its own or from the game) or pick t
 
 ![Settings](images/settings.png)
 
+Tuning parts are not listed as cars: they are in a drop-down under their car and do not count towards the limit.
+
 **View and optimize**, under each car, shows it drawn and lets you make its textures 25, 50 or 75% lighter, for that car or for all of them. Uncompressed textures are compressed first, which hardly shows; only if that is not enough do the largest ones lose resolution. With three test cars, the resource went from 607 MB to 475, 387 and 298.
 
 On start it asks GitHub whether there is a new version and, if so, says it at the top. It downloads nothing and sends nothing about your cars, and you can turn it off in **Settings**. It uses the internet for nothing else.

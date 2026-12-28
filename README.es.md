@@ -43,6 +43,8 @@ El programa no está firmado, así que Windows puede avisar al abrirlo. Si prefi
 
 Si no encuentra el juego o el servidor, elígelos en **Ajustes**. El modelo de cada coche es su nombre de FiveM acabado en `_gta5`: `r820` pasa a ser `r820_gta5`.
 
+Las piezas de tuning de un coche no salen como coches: van en un desplegable debajo del suyo y no cuentan para el límite.
+
 **Ver y optimizar**, debajo de cada coche, lo enseña dibujado y deja aligerar sus texturas un 25, 50 o 75 %, para ese coche o para todos. Primero comprime las que vienen sin comprimir, que casi no se nota, y solo si no basta baja la resolución de las más grandes. En tres coches de prueba, el recurso pasó de 607 MB a 475, 387 y 298.
 
 De cada coche se puede cambiar el nombre, las llantas (suyas o del juego) y a qué coche de GTA VI se parece al conducir: pulsa encima.
