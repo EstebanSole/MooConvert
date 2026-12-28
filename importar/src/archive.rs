@@ -62,6 +62,10 @@ fn base(raw: &str) -> Result<String> {
         .to_ascii_lowercase())
 }
 
+fn script(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".lua")
+}
+
 /// Coches cifrados por su autor (FiveM Asset Escrow): se avisa, no se tocan.
 fn locked(data: &[u8]) -> bool {
     data.starts_with(b"FXAP")
@@ -626,6 +630,10 @@ struct Import {
 }
 impl Import {
     fn skip(&mut self, name: &str, reason: impl std::fmt::Display) {
+        // A damaged script only loses a name: it is never why there are no cars.
+        if script(name) {
+            return;
+        }
         self.first_unreadable
             .get_or_insert_with(|| format!("{name} — {reason}"));
     }
@@ -646,7 +654,7 @@ impl Import {
     fn select(&mut self, raw: &str, size: u64) -> Result<Option<String>> {
         let name = base(raw)?;
         self.has_map |= name.ends_with(".ymap");
-        let script = name.ends_with(".lua") && (1..=MAX_SCRIPT_BYTES).contains(&size);
+        let script = script(&name) && (1..=MAX_SCRIPT_BYTES).contains(&size);
         if (!wanted(&name) && !name.ends_with(".zip") && !script)
             || (audio_source(&name) && (size == 0 || size > MAX_ENGINE_BYTES as u64)) {
             return Ok(None);
@@ -671,7 +679,7 @@ impl Import {
     }
 
     fn ingest(&mut self, raw: &str, name: String, data: Vec<u8>) -> Result<()> {
-        if name.ends_with(".lua") {
+        if script(&name) {
             // A name can take several lines, so the scripts that have one are kept whole.
             let text = String::from_utf8_lossy(&data);
             let kept: usize = self.scripts.iter().map(String::len).sum();
@@ -1034,19 +1042,19 @@ pub(super) fn inspect(path: &Path) -> Result<Catalog> {
         }
         "rar" => {
             // Read selected entries in memory. Never let UnRAR write archive paths.
-            let mut reader = unrar::Archive::new(path)
-                .open_for_processing()
-                .map_err(err)?;
+            let open = || unrar::Archive::new(path).open_for_processing().map_err(err);
+            let mut reader = open()?;
             if !matches!(reader.volume_info(), unrar::VolumeInfo::None) {
                 return Err("Multi-part RAR archives are unsupported.".into());
             }
             if reader.has_encrypted_headers() {
                 return Err("Password-protected RAR archives are unsupported.".into());
             }
-            let mut total = 0;
+            let (mut total, mut read) = (0, 0);
             while let Some(file) = reader.read_header().map_err(err)? {
                 let header = file.entry();
                 job.entries += 1;
+                read += 1;
                 let size = header.unpacked_size;
                 if job.entries > MAX_FILES || size > LIMIT - total {
                     return Err("RAR exceeds 4096 entries or 1 GiB unpacked.".into());
@@ -1070,12 +1078,27 @@ pub(super) fn inspect(path: &Path) -> Result<Catalog> {
                     reader = file.skip().map_err(err)?;
                     continue;
                 }
-                let (data, next) = file.read().map_err(err)?;
+                let (data, next) = match file.read() {
+                    Ok(done) => done,
+                    // A damaged script does not stop the cars. The error closes the archive, so go on from the next file.
+                    Err(_) if script(&name) => {
+                        reader = open()?;
+                        for _ in 0..read {
+                            let file = reader.read_header().map_err(err)?.ok_or("Truncated RAR archive.")?;
+                            reader = file.skip().map_err(err)?;
+                        }
+                        continue;
+                    }
+                    Err(e) => return Err(err(e)),
+                };
+                reader = next;
                 if data.is_empty() || data.len() as u64 != size {
+                    if script(&name) {
+                        continue;
+                    }
                     return Err(format!("Empty or truncated RAR entry — {name}"));
                 }
                 job.ingest(&raw, name, data)?;
-                reader = next;
             }
         }
         _ => return Err("Choose a ZIP, 7z or RAR vehicle archive.".into()),
@@ -1394,6 +1417,30 @@ mod tests {
             assert_eq!(catalog.scripts, [std::str::from_utf8(script).unwrap()]);
             assert!(!catalog.files("one").unwrap().contains_key("client.lua"));
         }
+    }
+
+    #[test]
+    fn a_damaged_script_in_a_rar_leaves_the_cars_alone() {
+        let inspect_damaged = |files: &[(&str, &[u8])]| {
+            let mut data = rar(files);
+            for i in 0..data.len() - 7 {
+                if data[i..].starts_with(b"damaged") {
+                    data[i] = b'D';
+                }
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("pack.rar");
+            fs::write(&path, data).unwrap();
+            inspect(&path)
+        };
+        let name: &[u8] = b"AddTextEntry('two', 'Audi R8')";
+        let catalog = inspect_damaged(&[("one/one.yft", GOOD), ("one/a.lua", b"damaged"), ("one/b.LUA", b"damaged"),
+            ("two/two.yft", GOOD), ("two/names.lua", name), ("two/last.lua", b"damaged")]).unwrap();
+        assert_eq!(catalog.names(), ["one", "two"]);
+        assert_eq!(catalog.scripts, [std::str::from_utf8(name).unwrap()]);
+        // A damaged car is still an error, and a script is not the reason for having no cars.
+        assert!(inspect_damaged(&[("one/one.yft", b"damaged")]).is_err_and(|e| e.contains("CRC")));
+        assert!(inspect_damaged(&[("one/a.lua", b"damaged")]).is_err_and(|e| e.starts_with("No GTA V vehicle")));
     }
 
     #[test]
