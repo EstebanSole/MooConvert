@@ -27,7 +27,7 @@ class Piezas(unittest.TestCase):
                 d = self.garaje.imports / n; d.mkdir(); (d / f'{n}.yft').write_bytes(yft(ruedas) if ruedas is not None else b'raro')
                 for o in otros:
                     (d / f'{n}{o}').write_bytes(b'x')
-            return json.dumps({'nuevos': [m[0] for m in modelos], 'ya_estaban': list(estaban), **{k: [] for k in ('cifrados', 'vacios', 'repetidos', 'nombres', 'dudosos')}})
+            return json.dumps({'nuevos': [m[0] for m in modelos], 'ya_estaban': list(estaban), **{k: [] for k in ('cifrados', 'vacios', 'repetidos', 'nombres', 'dudosos', 'textos')}})
         (self.raiz / 'pack').mkdir(exist_ok=True)
         with mock.patch.object(nucleo, 'ejecuta', importa):
             return self.garaje.mete([self.raiz / 'pack'])

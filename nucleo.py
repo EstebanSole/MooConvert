@@ -1,6 +1,6 @@
 """Motor de MooConvert: de coche de GTA V (FiveM) a recurso para VI:MP. Sin ventana, para poder probarlo aparte."""
 import concurrent.futures as cf
-import hashlib, json, os, re, shutil, subprocess, sys, threading, urllib.request, zipfile, zlib
+import hashlib, json, os, re, shutil, subprocess, sys, threading, urllib.request, zlib
 from datetime import datetime
 from pathlib import Path
 
@@ -293,13 +293,13 @@ class Garaje:
 
     def mete(self, rutas):
         """Coche suelto o pack. Devuelve (nuevos, ya_estaban, errores). Un coche malo no estropea el resto."""
-        nuevos, estaban, errores, self.recogidas = [], [], [], 0
+        nuevos, estaban, errores, textos, self.recogidas = [], [], [], [], 0
 
         def prueba(ruta, hondo=0):
             dudosos, fallo = [], None
             try:
                 r = json.loads(ejecuta(MOTOR / 'mooconvert-importar.exe', 'importar', self.imports, ruta))
-                nuevos.extend(r['nuevos']); estaban.extend(r['ya_estaban'])
+                nuevos.extend(r['nuevos']); estaban.extend(r['ya_estaban']); textos.extend(r['textos'])
                 errores.extend((n, [clave, {}]) for grupo, clave in AVISOS for n in r[grupo])
                 dudosos = [(n, ['e_dudoso', {}]) for n in r['dudosos']]
             except Fallo as e:
@@ -334,7 +334,7 @@ class Garaje:
                     errores[:] = [x for x in errores if x[0] != r.name or x[1][0] != 'e_nada']
             else:
                 errores.append((r.name, ['e_ruta', {}]))
-            nombres = lee_nombres(r)
+            nombres = lee_nombres(r, textos)
             for n in nuevos:
                 if n not in self.coches:
                     self._nuevo(n, nombres)
@@ -656,16 +656,13 @@ def cambia_carpeta(nuevo, final):
     shutil.rmtree(viejo, ignore_errors=True)
 
 
-def lee_nombres(ruta):
-    """Nombres que el autor puso con AddTextEntry('codigo', 'Nombre')."""
-    textos = []
+def lee_nombres(ruta, textos=()):
+    """Nombres que el autor puso con AddTextEntry('codigo', 'Nombre'). Los de un comprimido los saca el importador."""
+    textos = list(textos)
     try:
         if ruta.is_dir():
-            textos = [f.read_text('utf-8', errors='replace') for f in ruta.rglob('*.lua') if f.is_file() and f.stat().st_size < 1 << 20]
-        elif ruta.suffix.lower() == '.zip':
-            with zipfile.ZipFile(ruta) as z:
-                textos = [z.read(i).decode('utf-8', 'replace') for i in z.infolist() if i.filename.lower().endswith('.lua') and i.file_size < 1 << 20]
-    except (OSError, zipfile.BadZipFile, RuntimeError, NotImplementedError):
+            textos += [f.read_text('utf-8', errors='replace') for f in ruta.rglob('*.lua') if f.is_file() and f.stat().st_size < 1 << 20]
+    except OSError:
         pass
     rx = re.compile(r"""AddTextEntry\(\s*(["'])(.+?)\1\s*,\s*(["'])((?:\\.|(?!\3).)+)\3\s*\)""")
     return {m[1].lower(): re.sub(r'\\(.)', r'\1', m[3]).strip()[:60] for t in textos for m in rx.findall(t) if m[3].strip()}

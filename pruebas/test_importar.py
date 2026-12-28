@@ -17,10 +17,11 @@ class Meter(unittest.TestCase):
             def importa(*_):
                 (garaje.imports / 'uno').mkdir()
                 return json.dumps({'nuevos': ['uno'], 'ya_estaban': [], 'cifrados': ['dos'], 'vacios': ['tres'],
-                                   'repetidos': ['cuatro'], 'dudosos': ['cinco'], 'nombres': ['mi coche']})
+                                   'repetidos': ['cuatro'], 'dudosos': ['cinco'], 'nombres': ['mi coche'], 'textos': ["AddTextEntry('uno', 'Audi R8')"]})
             with mock.patch.object(nucleo, 'ejecuta', importa):
                 nuevos, _, errores = garaje.mete([pack])
             self.assertEqual(nuevos, ['uno'])
+            self.assertEqual(garaje.coches['uno']['nombre'], 'Audi R8')
             self.assertEqual(errores, [('dos', ['e_cifrado', {}]), ('tres', ['e_roto', {}]),
                                        ('cuatro', ['e_repetido', {}]), ('mi coche', ['e_nombre', {}]), ('cinco', ['e_dudoso', {}])])
             self.assertTrue(all(t(e[0], **e[1]) for _, e in errores))
@@ -32,7 +33,7 @@ class Meter(unittest.TestCase):
                 (raiz / 'pack' / n).mkdir(parents=True)
 
             def importa(*orden):
-                r = dict.fromkeys(('nuevos', 'ya_estaban', 'cifrados', 'vacios', 'repetidos', 'dudosos', 'nombres'), [])
+                r = dict.fromkeys(('nuevos', 'ya_estaban', 'cifrados', 'vacios', 'repetidos', 'dudosos', 'nombres', 'textos'), [])
                 if orden[-1].name == 'pack':
                     return json.dumps(r | {'dudosos': ['uno', 'dos'], 'nombres': ['mi coche']})
                 if orden[-1].name == 'dos':
