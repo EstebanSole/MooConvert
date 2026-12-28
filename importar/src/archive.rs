@@ -3,7 +3,7 @@
 mod body_kit;
 use super::{err, safe, Result, LIMIT};
 use flate2::read::DeflateDecoder;
-use sevenz_rust2::{ArchiveReader, Password};
+use sevenz_rust2::{ArchiveReader, BlockDecoder, Password};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -678,6 +678,23 @@ impl Import {
         self.ingest(raw, name, data)
     }
 
+    fn entry_7z(&mut self, e: &sevenz_rust2::ArchiveEntry, reader: &mut dyn Read) -> Result<()> {
+        if !script(e.name()) {
+            return self.entry(e.name(), e.size(), reader);
+        }
+        let Some(name) = self.select(e.name(), e.size())? else {
+            return Ok(());
+        };
+        let data = read_exact_size(reader, e.size())?;
+        let mut crc = flate2::Crc::new();
+        crc.update(&data);
+        // Zero is a file without checksum.
+        if e.crc != 0 && e.crc != u64::from(crc.sum()) {
+            return Ok(());
+        }
+        self.ingest(e.name(), name, data)
+    }
+
     fn ingest(&mut self, raw: &str, name: String, data: Vec<u8>) -> Result<()> {
         if script(&name) {
             // A name can take several lines, so the scripts that have one are kept whole.
@@ -1002,6 +1019,56 @@ fn read_zip<R: Read + Seek>(
     Ok(())
 }
 
+fn read_7z(mut file: fs::File, job: &mut Import) -> Result<()> {
+    const MEMORY_KB: usize = 256 * 1024;
+    let password = Password::empty();
+    let mut archive = ArchiveReader::new_with_memory_limit(&mut file, password.clone(), MEMORY_KB)
+        .map_err(err)?
+        .archive()
+        .clone();
+    if archive.files.len() > MAX_FILES
+        || archive
+            .files
+            .iter()
+            .try_fold(0u64, |n, e| n.checked_add(e.size()))
+            .is_none_or(|n| n > LIMIT)
+    {
+        return Err("7z exceeds 4096 entries or 1 GiB unpacked.".into());
+    }
+    job.entries = archive.files.len();
+    // The reader stops at the first wrong checksum. The ones of the scripts are checked here, so a damaged one does not stop the cars.
+    for e in archive.files.iter_mut().filter(|e| script(&e.name)) {
+        e.has_crc = false;
+    }
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
+    for i in 0..archive.blocks.len() {
+        let block = BlockDecoder::new_with_memory_limit(threads, MEMORY_KB, i, &archive, &password, &mut file);
+        let mut seen = 0;
+        let result = block.for_each_entries(&mut |e, input| {
+            seen += usize::from(e.has_stream());
+            if !e.is_directory() {
+                job.entry_7z(e, input).map_err(|s| sevenz_rust2::Error::Other(s.into()))?;
+            }
+            Ok(true)
+        });
+        // A block that cannot be read any further is fine if only scripts were left in it.
+        if let Err(e) = result {
+            let blocks = &archive.stream_map.file_block_index;
+            let mut files = archive.files.iter().zip(blocks).filter(|(_, block)| **block == Some(i)).skip(seen.max(1) - 1);
+            if !files.all(|(e, _)| script(e.name())) {
+                return Err(err(e));
+            }
+        }
+    }
+    // Empty files are in no block.
+    for (e, block) in archive.files.iter().zip(&archive.stream_map.file_block_index) {
+        if block.is_none() && !e.is_directory() {
+            job.entry(e.name(), e.size(), &mut std::io::empty())?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn inspect(path: &Path) -> Result<Catalog> {
     let file = fs::File::open(path).map_err(err)?;
     if file.metadata().map_err(err)?.len() > LIMIT {
@@ -1016,30 +1083,7 @@ pub(super) fn inspect(path: &Path) -> Result<Catalog> {
         .as_str()
     {
         "zip" => read_zip(zip::ZipArchive::new(file).map_err(err)?, &mut job, false)?,
-        "7z" => {
-            let mut reader =
-                ArchiveReader::new_with_memory_limit(file, Password::empty(), 256 * 1024)
-                    .map_err(err)?;
-            let entries = &reader.archive().files;
-            if entries.len() > MAX_FILES
-                || entries
-                    .iter()
-                    .try_fold(0u64, |n, e| n.checked_add(e.size()))
-                    .is_none_or(|n| n > LIMIT)
-            {
-                return Err("7z exceeds 4096 entries or 1 GiB unpacked.".into());
-            }
-            job.entries = entries.len();
-            reader
-                .for_each_entries(|e, input| {
-                    if !e.is_directory() {
-                        job.entry(e.name(), e.size(), input)
-                            .map_err(|s| sevenz_rust2::Error::Other(s.into()))?;
-                    }
-                    Ok(true)
-                })
-                .map_err(err)?;
-        }
+        "7z" => read_7z(file, &mut job)?,
         "rar" => {
             // Read selected entries in memory. Never let UnRAR write archive paths.
             let open = || unrar::Archive::new(path).open_for_processing().map_err(err);
@@ -1403,6 +1447,18 @@ mod tests {
         out
     }
 
+    /// A 7z with stored files, each one apart or all together.
+    fn seven(files: &[(&str, &[u8])], solid: bool) -> Vec<u8> {
+        use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderConfiguration, EncoderMethod};
+        let mut out = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
+        out.set_content_methods(vec![EncoderConfiguration::new(EncoderMethod::COPY)]);
+        for files in files.chunks(if solid { files.len() } else { 1 }) {
+            let entries = files.iter().map(|(name, _)| ArchiveEntry::new_file(name)).collect();
+            out.push_archive_entries(entries, files.iter().map(|(_, data)| (*data).into()).collect()).unwrap();
+        }
+        out.finish().unwrap().into_inner()
+    }
+
     #[test]
     fn names_are_read_from_the_scripts_of_an_archive() {
         let script: &[u8] = b"AddTextEntry(\n  'one',\n  'Audi R8')";
@@ -1420,27 +1476,48 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_script_in_a_rar_leaves_the_cars_alone() {
-        let inspect_damaged = |files: &[(&str, &[u8])]| {
-            let mut data = rar(files);
-            for i in 0..data.len() - 7 {
-                if data[i..].starts_with(b"damaged") {
-                    data[i] = b'D';
+    fn a_damaged_script_leaves_the_cars_alone() {
+        for (kind, pack) in [("rar", rar as fn(&[(&str, &[u8])]) -> Vec<u8>), ("7z", |files| seven(files, false)), ("7z", |files| seven(files, true))] {
+            let inspect_damaged = |files: &[(&str, &[u8])]| {
+                let mut data = pack(files);
+                for i in 0..data.len() - 7 {
+                    if data[i..].starts_with(b"damaged") {
+                        data[i] = b'D';
+                    }
                 }
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("pack").with_extension(kind);
+                fs::write(&path, data).unwrap();
+                inspect(&path)
+            };
+            let name: &[u8] = b"AddTextEntry('two', 'Audi R8')";
+            let catalog = inspect_damaged(&[("one/one.yft", GOOD), ("one/a.lua", b"damaged"), ("one/b.LUA", b"damaged"),
+                ("two/two.yft", GOOD), ("two/names.lua", name), ("two/last.lua", b"damaged")]).unwrap();
+            assert_eq!(catalog.names(), ["one", "two"]);
+            assert_eq!(catalog.scripts, [std::str::from_utf8(name).unwrap()]);
+            // A damaged car is still an error, and a script is not the reason for having no cars.
+            assert!(inspect_damaged(&[("one/one.yft", b"damaged")]).is_err_and(|e| e.contains("CRC") || e.contains("Checksum")));
+            assert!(inspect_damaged(&[("one/a.lua", b"damaged")]).is_err_and(|e| e.starts_with("No GTA V vehicle")));
+        }
+    }
+
+    #[test]
+    fn a_7z_block_that_cannot_be_read_only_matters_if_it_has_cars() {
+        use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
+        for (second, names) in [("names.lua", Some(["one", "two"])), ("three.yft", None)] {
+            let mut out = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
+            for name in ["one.yft", second, "two.yft"] {
+                out.push_archive_entry(ArchiveEntry::new_file(name), Some(name.as_bytes())).unwrap();
             }
+            let mut data = out.finish().unwrap().into_inner();
+            // An LZMA2 block starts with its kind and size. 0x7f is no kind.
+            let at = data.windows(second.len()).position(|w| w == second.as_bytes()).unwrap() - 3;
+            data[at] = 0x7f;
             let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("pack.rar");
+            let path = dir.path().join("pack.7z");
             fs::write(&path, data).unwrap();
-            inspect(&path)
-        };
-        let name: &[u8] = b"AddTextEntry('two', 'Audi R8')";
-        let catalog = inspect_damaged(&[("one/one.yft", GOOD), ("one/a.lua", b"damaged"), ("one/b.LUA", b"damaged"),
-            ("two/two.yft", GOOD), ("two/names.lua", name), ("two/last.lua", b"damaged")]).unwrap();
-        assert_eq!(catalog.names(), ["one", "two"]);
-        assert_eq!(catalog.scripts, [std::str::from_utf8(name).unwrap()]);
-        // A damaged car is still an error, and a script is not the reason for having no cars.
-        assert!(inspect_damaged(&[("one/one.yft", b"damaged")]).is_err_and(|e| e.contains("CRC")));
-        assert!(inspect_damaged(&[("one/a.lua", b"damaged")]).is_err_and(|e| e.starts_with("No GTA V vehicle")));
+            assert_eq!(inspect(&path).ok().map(|c| c.names()), names.map(|n| n.map(str::to_owned).to_vec()));
+        }
     }
 
     #[test]
