@@ -1,13 +1,22 @@
-# Construye MooConvert.exe desde cero. Hace falta: Rust, Visual Studio Build Tools (C++) y Python 3.10 o posterior.
+# Construye MooConvert.exe desde cero. Hace falta: Rust, Visual Studio Build Tools (C++), Git y Python 3.10 o posterior.
 # Uso: pwsh -File construir.ps1
 $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true
 $aqui = $PSScriptRoot; $obra = if ($env:MOOCONVERT_OBRA) { $env:MOOCONVERT_OBRA } else { Join-Path $aqui 'obra' }
-$commit = 'a5cf22227eb5b9f139c00bcbfc3018ca3c4fe4ff'   # Vehicle Workshop v0.1.7, sin modificar
+$commit = 'a5cf22227eb5b9f139c00bcbfc3018ca3c4fe4ff'   # Vehicle Workshop v0.1.7, con motor/texturas.patch
 New-Item -ItemType Directory -Force $obra | Out-Null
 $vw = Join-Path $obra "vehicle-workshop-$commit"
 if (-not (Test-Path $vw)) {
     Invoke-WebRequest "https://github.com/joe85/vehicle-workshop/archive/$commit.zip" -OutFile "$obra/vw.zip"
     Expand-Archive "$obra/vw.zip" $obra -Force
+}
+# Nuestro unico cambio al conversor: aligerar las texturas. Con otro parche, o sin el, se vuelve a sacar limpio
+$parche = "$aqui/motor/texturas.patch"; $marca = "$vw/parche.txt"; $huella = (Get-FileHash $parche).Hash
+if (-not (Test-Path $marca) -or (Get-Content $marca) -ne $huella) {
+    Remove-Item -Recurse -Force $vw; Expand-Archive "$obra/vw.zip" $obra -Force
+    $env:GIT_CEILING_DIRECTORIES = $obra      # que git no lo confunda con este repositorio
+    Push-Location $vw; try { git -c core.autocrlf=false apply --whitespace=nowarn $parche } finally { Pop-Location }
+    if (-not (Test-Path "$vw/crates/rageconv/src/textures/cut.rs")) { throw 'No se ha aplicado texturas.patch' }
+    Set-Content $marca $huella
 }
 # Sin rutas de quien lo construye, y sin necesitar Visual C++ en el PC de quien lo usa
 $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$env:USERPROFILE=~", "--remap-path-prefix=$obra=obra", "--remap-path-prefix=$aqui=mooconvert",
@@ -27,6 +36,6 @@ if (-not (Test-Path "$obra/venv")) { python -m venv "$obra/venv" }
 Remove-Item "$obra/venv/Lib/site-packages/PySide6/opengl32sw.dll" -ErrorAction Ignore   # 19 MB que esta ventana no usa
 & "$obra/venv/Scripts/pyinstaller.exe" --noconfirm --clean --onefile --windowed --name MooConvert --icon "$aqui/icono.ico" `
     --version-file "$aqui/version.txt" --add-data "$motor;motor" --add-data "$aqui/icono.ico;." --add-data "$aqui/fuente;fuente" --add-data "$aqui/LICENCIAS-DE-TERCEROS.txt;." `
-    --exclude-module tkinter --exclude-module _ssl --exclude-module _hashlib --exclude-module PySide6.QtNetwork --exclude-module PySide6.QtQml --exclude-module PySide6.QtOpenGL --paths $aqui `
+    --exclude-module tkinter --exclude-module _hashlib --exclude-module PySide6.QtNetwork --exclude-module PySide6.QtQml --exclude-module PySide6.QtOpenGL --paths $aqui `
     --distpath "$obra/dist" --workpath "$obra/pyi" --specpath $obra "$aqui/mooconvert.pyw"
 Get-FileHash "$obra/dist/MooConvert.exe" | Format-List Hash, Path

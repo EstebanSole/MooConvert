@@ -43,9 +43,13 @@ El programa no está firmado, así que Windows puede avisar al abrirlo. Si prefi
 
 Si no encuentra el juego o el servidor, elígelos en **Ajustes**. El modelo de cada coche es su nombre de FiveM acabado en `_gta5`: `r820` pasa a ser `r820_gta5`.
 
+**Ver y optimizar**, debajo de cada coche, lo enseña dibujado y deja aligerar sus texturas un 25, 50 o 75 %, para ese coche o para todos. Primero comprime las que vienen sin comprimir, que casi no se nota, y solo si no basta baja la resolución de las más grandes. En tres coches de prueba, el recurso pasó de 607 MB a 475, 387 y 298.
+
 De cada coche se puede cambiar el nombre, las llantas (suyas o del juego) y a qué coche de GTA VI se parece al conducir: pulsa encima.
 
 El idioma se cambia arriba a la derecha: español, inglés, portugués, francés y alemán.
+
+Al abrirse, pregunta a GitHub si hay una versión nueva y, si la hay, lo dice arriba. No descarga nada ni envía nada de tus coches, y se apaga en **Ajustes**. Es lo único para lo que usa internet.
 
 ### Con VI:MP 0.3.9
 
@@ -65,13 +69,13 @@ Esa versión pierde la carpeta de los coches nuevos al descargarlos y no los car
 
 ## Construirlo
 
-Con Rust, Visual Studio Build Tools (C++) y Python 3.10 o posterior:
+Con Rust, Visual Studio Build Tools (C++), Git y Python 3.10 o posterior:
 
 ```powershell
 pwsh -File construir.ps1
 ```
 
-Descarga Vehicle Workshop 0.1.7, lo compila sin modificar y deja el programa en `obra/dist/MooConvert.exe`.
+Descarga Vehicle Workshop 0.1.7, le aplica `motor/texturas.patch` (aligerar texturas), lo compila y deja el programa en `obra/dist/MooConvert.exe`.
 
 | Archivo | Qué es |
 |---|---|
