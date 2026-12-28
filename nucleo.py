@@ -528,12 +528,20 @@ class Garaje:
         except UnicodeDecodeError:
             raise Fallo('e_cfg')
 
-    def _otros_con_lista(self):
-        """Recursos encendidos que traen su propia lista de vehiculos: solo puede haber una."""
+    def _otros(self):
+        """Las carpetas de los demas recursos encendidos."""
         lineas = re.findall(r"""(?mi)^[ \t]*(?:ensure|start|restart)[ \t]+(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"']+))""", self._lee_cfg())
         activos = {''.join(x) for x in lineas} - {RECURSO}
         carpetas = {a: busca_recurso(self.servidor / 'resources', a) for a in sorted(activos)}
-        return [a for a, d in carpetas.items() if d and next(d.glob(f'stream/**/{LISTA}'), None)]
+        return {a: d for a, d in carpetas.items() if d}
+
+    def _reparte(self, recurso):
+        """Los archivos que un recurso manda a los jugadores."""
+        return [f for f in (recurso / 'stream').rglob('*') if f.is_file() and f.suffix.lower() not in ('.md', '.txt', '.ini')]
+
+    def _otros_con_lista(self):
+        """Los que traen su propia lista de vehiculos: solo puede haber una."""
+        return [a for a, d in self._otros().items() if next(d.glob(f'stream/**/{LISTA}'), None)]
 
     def _menu(self, coches):
         admin = self.servidor / 'resources' / 'nox-admin'
@@ -574,15 +582,23 @@ class Garaje:
         destino = self.servidor / 'resources' / RECURSO
         if destino.exists() and not (destino / MARCA).is_file():
             raise Fallo('e_ajena', d=str(destino))
+        # si algo se pasa de lo que acepta el lanzador de VI:MP, no puede entrar nadie: se dice antes de tocar nada
+        mios = self._reparte(hecho)
+        pesos = [f.stat().st_size for f in mios]
+        if max(pesos) > MAX_ARCHIVO:
+            raise Fallo('a_archivo', d=mios[pesos.index(max(pesos))].name)
+        # el total es el de todo el servidor: si no llega, VI:MP deja fuera lo ultimo, que son estos coches
+        total = sum(pesos) + sum(f.stat().st_size for d in self._otros().values() for f in self._reparte(d))
+        if total > MAX_TOTAL:
+            raise Fallo('e_total', gb=f'{total / (1 << 30):.1f}', m=MAX_TOTAL >> 30)
         nuevo = self.datos / 'para-el-servidor'
         shutil.rmtree(nuevo, ignore_errors=True)
         shutil.copytree(hecho, nuevo)
         cambia_carpeta(nuevo, destino)
         dentro = self._dentro()
         self._menu(dentro)
-        pesos = [f.stat().st_size for f in (destino / 'stream').rglob('*') if f.is_file()]
-        # con margen: los demas recursos tambien pueden repartir archivos
-        self._cfg(True, {'vimp_stream_max_file_mb': (max(pesos) >> 20) + 1, 'vimp_stream_max_total_mb': (sum(pesos) >> 20) + 200})
+        self._cfg(True, {'vimp_stream_max_file_mb': min((max(pesos) >> 20) + 1, MAX_ARCHIVO >> 20),
+                         'vimp_stream_max_total_mb': min((total >> 20) + 200, MAX_TOTAL >> 20)})
         self.puesto = True
         self.guarda()
         return dentro
