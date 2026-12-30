@@ -4,7 +4,7 @@ Software de terceros incluido en MooConvert.exe
 Vehicle Workshop 0.1.7 (rageconv y sus datos) - https://github.com/joe85/vehicle-workshop
 ==============================================================================
 
-Con un cambio nuestro para aligerar las texturas: motor/texturas.patch, en el codigo de MooConvert.
+Con dos cambios nuestros, para aligerar las texturas y no perder la carroceria a lo lejos: motor/texturas.patch y motor/niveles.patch, en el codigo de MooConvert.
 
 BSD Zero Clause License
 

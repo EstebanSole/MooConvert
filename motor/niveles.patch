@@ -1,0 +1,68 @@
+diff --git a/crates/rageconv/src/convert/pipeline.rs b/crates/rageconv/src/convert/pipeline.rs
+index 8bbd943..6f54ee1 100644
+--- a/crates/rageconv/src/convert/pipeline.rs
++++ b/crates/rageconv/src/convert/pipeline.rs
+@@ -1477,7 +1477,7 @@ fn populated_slots(d: &crate::ir::Drawable) -> Vec<usize> {
+         if last.models.iter().flat_map(|m| &m.geometries).any(|g| {
+             !empty_batch(g) && d.shaders.get(g.shader_index as usize).and_then(|s| s.name.as_deref())
+                 != Some("vehicle_lightsemissive") && !plate_only(g, bones)
+-        }) {
++        }) && covers_body(d.lods[slots[0]].as_ref().unwrap(), last) {
+             break;
+         }
+         slots.pop();
+@@ -1485,6 +1485,41 @@ fn populated_slots(d: &crate::ir::Drawable) -> Vec<usize> {
+     slots
+ }
+ 
++/// MooConvert: some cars leave a loose part in a lower slot, such as a plate of the floor. Used as the far body, the
++/// car would lose everything but its wheels in the distance.
++fn covers_body(body: &crate::ir::Lod, far: &crate::ir::Lod) -> bool {
++    let size = |lod: &crate::ir::Lod| {
++        let (mut low, mut high) = ([f64::MAX; 3], [f64::MIN; 3]);
++        for g in lod.models.iter().flat_map(|m| &m.geometries).filter(|g| !empty_batch(g)) {
++            let p = &g.vertices.positions;
++            for v in p.as_f64_vec().chunks_exact(p.shape[1]) {
++                for k in 0..3 {
++                    low[k] = low[k].min(v[k]);
++                    high[k] = high[k].max(v[k]);
++                }
++            }
++        }
++        [0, 1, 2].map(|k| high[k] - low[k])
++    };
++    size(body).iter().zip(size(far)).all(|(body, far)| far * 3. >= *body)
++}
++
++#[test]
++fn a_loose_part_is_not_the_far_body() {
++    use crate::{ir::{Geometry, Lod, Model}, value::NdArray};
++    let lod = |[x, y, z]: [f32; 3]| {
++        let mut g = Geometry { indices: NdArray::from_u16(vec![6], &[0, 1, 2, 1, 2, 3]), ..Default::default() };
++        g.vertices.positions = NdArray::from_f32(vec![4, 3], &[0., 0., 0., x, 0., 0., 0., y, z, x, y, z]);
++        Some(Lod { models: vec![Model { geometries: vec![g], ..Default::default() }], ..Default::default() })
++    };
++    let slots = |lods| populated_slots(&crate::ir::Drawable { lods, ..Default::default() });
++    let body = [2., 4.4, 1.3];
++    assert_eq!(slots(vec![lod(body), lod([1.7, 1.7, 0.05])]), [0]);
++    assert_eq!(slots(vec![lod(body), lod([1.9, 4.2, 1.1])]), [0, 1]);
++    assert_eq!(slots(vec![lod(body), lod([1.9, 4.2, 1.1]), lod([1.7, 1.7, 0.05])]), [0, 1]);
++    assert_eq!(slots(vec![lod([1.7, 1.7, 0.05])]), [0]);
++}
++
+ /// Convert GTA V body files into every GTA VI detail-level resource ('_hi', '_mid', '').
+ pub fn convert_levels(
+     sources: &[String],
+diff --git a/crates/rageconv/src/package/install.rs b/crates/rageconv/src/package/install.rs
+index baf974e..d930716 100644
+--- a/crates/rageconv/src/package/install.rs
++++ b/crates/rageconv/src/package/install.rs
+@@ -481,6 +481,8 @@ fn stamp_with(
+     }
+     hash.update(workshop_version()?.to_string().as_bytes());
+     hash.update([0]);
++    // MooConvert: cars from before the fix of the far body are converted again
++    hash.update(b"far_body");
+     for p in files {
+         hash.update(p.file_name().unwrap().as_encoded_bytes());
+         hash.update(Sha256::digest(fs::read(p)?))
