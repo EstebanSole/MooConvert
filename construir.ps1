@@ -9,8 +9,8 @@ if (-not (Test-Path $vw)) {
     Invoke-WebRequest "https://github.com/joe85/vehicle-workshop/archive/$commit.zip" -OutFile "$obra/vw.zip"
     Expand-Archive "$obra/vw.zip" $obra -Force
 }
-# Nuestros cambios al conversor: aligerar las texturas y no perder la carroceria a lo lejos. Con otros parches, o sin ellos, se vuelve a sacar limpio
-$parches = "$aqui/motor/texturas.patch", "$aqui/motor/niveles.patch"; $marca = "$vw/parche.txt"; $huella = (Get-FileHash $parches).Hash -join ' '
+# Nuestros cambios al conversor: texturas mas ligeras, carroceria a lo lejos y ventanillas dentro de la puerta. Con otros parches, o sin ellos, se vuelve a sacar limpio
+$parches = "$aqui/motor/texturas.patch", "$aqui/motor/niveles.patch", "$aqui/motor/ventanillas.patch"; $marca = "$vw/parche.txt"; $huella = (Get-FileHash $parches).Hash -join ' '
 if (-not (Test-Path $marca) -or (Get-Content $marca) -ne $huella) {
     Remove-Item -Recurse -Force $vw; Expand-Archive "$obra/vw.zip" $obra -Force
     $env:GIT_CEILING_DIRECTORIES = $obra      # que git no lo confunda con este repositorio

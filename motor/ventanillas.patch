@@ -1,0 +1,269 @@
+diff --git a/crates/rageconv/src/gta6/from_v.rs b/crates/rageconv/src/gta6/from_v.rs
+index c929523..47a4f59 100644
+--- a/crates/rageconv/src/gta6/from_v.rs
++++ b/crates/rageconv/src/gta6/from_v.rs
+@@ -875,7 +875,7 @@ impl<'a> Rigged<'a> {
+         if native {
+             tuck_brakes(&mut skeleton, o.brake_inset, report)?;
+         }
+-        super::window_collision::align_movers(&mut skeleton, &o.window_movers, report)?;
++        super::window_collision::align_movers(&mut skeleton, drawable, &o.window_movers, report)?;
+         if o.tank && native {
+             skeleton = crate::convert::tank::gunner_markers(&skeleton)?;
+         }
+diff --git a/crates/rageconv/src/gta6/window_collision.rs b/crates/rageconv/src/gta6/window_collision.rs
+index 5c30f2b..823de62 100644
+--- a/crates/rageconv/src/gta6/window_collision.rs
++++ b/crates/rageconv/src/gta6/window_collision.rs
+@@ -2,8 +2,8 @@
+ //!
+ //! Numerics: matrix products follow skeleton::la (Accelerate orders); `np.linalg.lstsq` (LAPACK dgelsd) is replaced
+ //! by a Householder QR solve, which agrees to a few ulps but not bit for bit (see tests/skeleton_window.rs).
+-use crate::ir::{ConversionReport, Fragment};
+-use crate::skeleton::derive::worlds_any;
++use crate::ir::{Bone, ConversionReport, Drawable, Fragment};
++use crate::skeleton::derive::{first_hit, solid_faces_near, worlds_any};
+ use crate::skeleton::la::{self, M4};
+ use crate::skeleton::vi_skeleton::m4_of_nd;
+ use crate::value::{Dict, NdArray, Value};
+@@ -441,10 +441,130 @@ pub struct WindowMover {
+     pub rotation: [f32; 4],
+ }
+ 
++// How the game lowers a front window, measured on stock cars: metres outwards, forwards and down, and the turn that
++// sets the glass upright (degrees). The animation belongs to the stock car, so it does not know the door of this one.
++const TRAVELS: [[f64; 4]; 4] = [
++    [0.120, 0.102, 0.330, 17.5], // Dominator
++    [0.128, 0.014, 0.377, 15.7], // Elegy
++    [0.126, 0.050, 0.476, 13.0], // Bison
++    [0.127, 0.288, 0.315, 2.1],  // Banshee
++];
++/// The glass stays this far behind the panel of the door (metres).
++const BEHIND_PANEL: f64 = 0.01;
++/// A surface that is further inside than this is seen through the open window (metres).
++const DOOR_DEPTH: f64 = 0.2;
++/// Most that the rail of a window turns (degrees).
++const MOST_TURN: u32 = 30;
++
++/// Degrees that the rail of a window has to turn inwards, so that the lowered glass is behind the panel of the door.
++/// `side` is -1 on the left and 1 on the right, `pivot` is the closed position of the mover.
++fn rail_turn(d: &Drawable, pane: usize, side: f64, pivot: [f64; 3]) -> Option<u32> {
++    // Outwards, forwards and up from the mover.
++    let place = |p: [f64; 3]| [side * (p[0] - pivot[0]), p[1] - pivot[1], p[2] - pivot[2]];
++    let mut glass: Vec<[f64; 3]> = vec![];
++    for g in d.lods.iter().flatten().next()?.models.iter().flat_map(|m| &m.geometries) {
++        let shader = usize::try_from(g.shader_index).ok().and_then(|i| d.shaders.get(i));
++        if !shader.and_then(|s| s.name.as_deref()).is_some_and(|n| n.starts_with("vehicle_vehglass")) {
++            continue;
++        }
++        let Some(slot) = g.bone_palette.as_ref().and_then(|p| p.iter().position(|&b| b == pane as i64)) else { continue };
++        let (Some(bones), Some(weights)) = (&g.vertices.blend_indices, &g.vertices.blend_weights) else { continue };
++        let k = bones.shape.get(1).copied().unwrap_or(1);
++        for v in 0..bones.shape[0] {
++            if (0..k).any(|j| bones.get_int(v * k + j) == slot as i128 && weights.get_int(v * k + j) == 255) {
++                let p = place([0, 1, 2].map(|j| g.vertices.positions.get_f64(3 * v + j)));
++                // Neighbours say the same about a door.
++                if !glass.iter().any(|q| (0..3).all(|j| (p[j] - q[j]).abs() < 0.015)) {
++                    glass.push(p);
++                }
++            }
++        }
++    }
++    let reach = glass.iter().flatten().fold(0f64, |r, x| r.max(x.abs())) + 0.6;
++    let panels: Vec<[[f64; 3]; 3]> = solid_faces_near(d, pivot, reach).into_iter().map(|f| f.map(place))
++        .filter(|f| f.iter().any(|p| p[0] > -DOOR_DEPTH)).collect();
++    // Only the panels at the height of a point can be in front of it.
++    const ROW: f64 = 0.02;
++    let row = |z: f64| ((z + reach) / ROW).max(0.) as usize;
++    let mut rows = vec![vec![]; row(reach) + 1];
++    let last = rows.len() - 1;
++    for f in panels {
++        let (low, high) = f.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), p| (l.min(p[2]), h.max(p[2])));
++        rows[row(low).min(last)..=row(high).min(last)].iter_mut().for_each(|r| r.push(f));
++    }
++    // The least distance from the lowered glass to the panel in front of it.
++    let room = |turn: u32| {
++        let (sin, cos) = f64::from(turn).to_radians().sin_cos();
++        let mut least: Option<f64> = None;
++        for [out, ahead, down, upright] in TRAVELS {
++            let (s, c) = upright.to_radians().sin_cos();
++            for p in &glass {
++                let at = [p[0] * c + p[2] * s + out * cos - down * sin, p[1] + ahead, p[2] * c - p[0] * s - down * cos - out * sin];
++                let Some(hit) = first_hit(&rows[row(at[2]).min(last)], [2., at[1], at[2]], [-1., 0., 0.]) else { continue };
++                let gap = 2. - hit - at[0];
++                if gap > -DOOR_DEPTH {
++                    least = Some(least.map_or(gap, |l| l.min(gap)));
++                }
++            }
++        }
++        least
++    };
++    let mut best: Option<(u32, f64)> = None;
++    for turn in (0..=MOST_TURN).step_by(2) {
++        let gap = room(turn)?;
++        if gap >= BEHIND_PANEL {
++            return Some(turn);
++        }
++        if best.is_none_or(|(_, b)| gap > b) {
++            best = Some((turn, gap));
++        }
++    }
++    best.map(|(turn, _)| turn)
++}
++
++/// Puts a joint between the door and the mover, turned around the closed position. The animation moves the glass in the
++/// frame of this joint, so the closed window stays where it is and the lowered one is further inside.
++fn add_rail(sk: &mut crate::ir::Skeleton, d: &Drawable, mover: usize, pane: usize) -> Result<Option<u32>, String> {
++    let worlds = worlds_any(&sk.bones)?;
++    let Ok(door) = usize::try_from(sk.bones[mover].parent) else { return Ok(None) };
++    let turned = |m: &M4| (0..3).any(|i| (0..3).any(|j| (m[i][j] - la::EYE4[i][j]).abs() > 1e-3));
++    let name = format!("{}_rail", sk.bones[pane].name.to_ascii_lowercase());
++    let tag = crate::hashes::bone_tag(&name) as i64;
++    let pivot = la::trans(&worlds[mover]);
++    if turned(&worlds[door]) || pivot[0].abs() < 0.2 || sk.bones.iter().any(|b| b.tag == tag) {
++        return Ok(None);
++    }
++    let Some(turn) = rail_turn(d, pane, pivot[0].signum(), pivot).filter(|&t| t > 0) else { return Ok(None) };
++    let half = f64::from(turn).to_radians() * pivot[0].signum() / 2.;
++    let (sin, cos) = (2. * half).sin_cos();
++    let hinge = la::trans(&worlds[door]);
++    let t = [0, 1, 2].map(|i| pivot[i] - hinge[i]);
++    let shift = [t[0] - (t[0] * cos + t[2] * sin), 0., t[2] - (t[2] * cos - t[0] * sin)];
++    let mut derived = Dict::new();
++    derived.set("role", "window_rail");
++    let mut rail = Bone {
++        name_hash: crate::hashes::joaat(&name) as i64,
++        name,
++        tag,
++        parent: door as i64,
++        scale: NdArray::from_f32(vec![3], &[1.; 3]),
++        flags: 0x0007,
++        ..Default::default()
++    };
++    rail.extras.set("derived", Value::Dict(derived));
++    crate::skeleton::derive::set_local(&mut rail, shift.map(|x| x as f32), [0., half.sin() as f32, 0., half.cos() as f32]);
++    let at = sk.bones.len();
++    sk.bones.push(rail);
++    sk.bones[mover].parent = at as i64;
++    sk.bones[at].inverse_bind = Some(NdArray::from_f64(vec![4, 4], &la::try_inv4(&worlds_any(&sk.bones)?[at])?.concat()));
++    Ok(Some(turn))
++}
++
+ // Registration can supply absolute animation coordinates relative to the
+ // door. Preserve the closed pane position when rebasing the synthetic mover.
+ pub(super) fn align_movers(
+     sk: &mut crate::ir::Skeleton,
++    drawable: &Drawable,
+     targets: &[WindowMover],
+     report: &mut ConversionReport,
+ ) -> Result<(), String> {
+@@ -485,6 +605,9 @@ pub(super) fn align_movers(
+         let sliding_leaf = child.flags & TRANSLATE != 0
+             && !sk.bones.iter().any(|b| b.parent == wi as i64);
+         set_local(&mut sk.bones[mi], *t, *q);
++        if let Some(turn) = add_rail(sk, drawable, mi, wi)? {
++            report.add("approximation", "skeleton", format!("Turned the rail of {pane} {turn} degrees inwards, behind the door panel"));
++        }
+         let mover = worlds_any(&sk.bones)?[mi];
+         // Recompute the inverse for every changed bind frame.
+         sk.bones[mi].inverse_bind = Some(NdArray::from_f64(
+@@ -824,7 +947,7 @@ mod movement_tests {
+             translation: [0.11, -0.97, 0.53],
+             rotation: [0., 0., 0., 1.],
+         };
+-        align_movers(&mut rig, &[target], &mut ConversionReport::default()).unwrap();
++        align_movers(&mut rig, &Drawable::default(), &[target], &mut ConversionReport::default()).unwrap();
+         let after = worlds_any(&rig.bones).unwrap();
+         assert_eq!(rig.bones[1].flags, 0x77);
+         assert_eq!(rig.bones[2].flags, 0x07);
+@@ -839,6 +962,47 @@ mod movement_tests {
+         }
+     }
+ 
++    #[test]
++    fn lowered_glass_is_behind_the_door_panel() {
++        use crate::ir::{Lod, Model, Shader};
++        use crate::skeleton::derive::plate_tests::quad;
++        for side in [-1f32, 1.] {
++            let mut rig = rotated_window();
++            rig.bones[0].translation = NdArray::from_f32(vec![3], &[0.9 * side, 0.7, 0.]);
++            let t = [-0.15 * side, -0.6, 0.4];
++            rig.bones[1].translation = NdArray::from_f32(vec![3], &t);
++            rig.bones[1].rotation = NdArray::from_f32(vec![4], &[0., 0., 0., 1.]);
++            rig.bones[2].translation = NdArray::from_f32(vec![3], &[0.; 3]);
++            // A leaning window, and an upright door below it.
++            let wall = |x0: f32, z0: f32, x1: f32, z1: f32| [[x0 * side, -0.4, z0], [x0 * side, 0.5, z0], [x1 * side, 0.5, z1], [x1 * side, -0.4, z1]];
++            let window = wall(0.80, 0.4, 0.66, 0.8);
++            let mut model = Model::default();
++            model.geometries = vec![quad(0, 2, window), quad(1, 0, wall(0.84, -0.6, 0.82, 0.41))];
++            let shader = |name: &str, bucket| Shader { name: Some(name.into()), draw_bucket: bucket, ..Default::default() };
++            let mut d = Drawable { shaders: vec![shader("vehicle_vehglass", 1), shader("vehicle_paint1", 0)], ..Default::default() };
++            d.lods = vec![Some(Lod { models: vec![model], ..Default::default() })];
++            let before = worlds_any(&rig.bones).unwrap();
++            let target = WindowMover { name: "window_lf_mover".into(), translation: t, rotation: [0., 0., 0., 1.] };
++            align_movers(&mut rig, &d, &[target], &mut ConversionReport::default()).unwrap();
++            assert_eq!(rig.bones[rig.bones[1].parent as usize].name, "window_lf_rail");
++            let closed = worlds_any(&rig.bones).unwrap();
++            assert!((0..3).all(|i| (0..4).all(|j| (before[2][i][j] - closed[2][i][j]).abs() < 1e-5)));
++            // The animation of a stock car.
++            for [out, ahead, down, upright] in TRAVELS {
++                let half = upright.to_radians() * f64::from(side) / 2.;
++                let to = [t[0] + side * out as f32, t[1] + ahead as f32, t[2] - down as f32];
++                let mut low = rig.clone();
++                crate::skeleton::derive::set_local(&mut low.bones[1], to, [0., half.sin() as f32, 0., half.cos() as f32]);
++                let world = worlds_any(&low.bones).unwrap()[2];
++                let moved = la::matmul4(&world, &la::try_inv4(&closed[2]).unwrap());
++                for p in window {
++                    let at = [0, 1, 2].map(|i| moved[i][3] + (0..3).map(|j| moved[i][j] * f64::from(p[j])).sum::<f64>());
++                    assert!(at[2] > 0.41 || f64::from(side) * at[0] < 0.835, "{at:?}");
++                }
++            }
++        }
++    }
++
+     #[test]
+     fn rebased_mover_keeps_glass_at_seal() {
+         let mut rig = rotated_window();
+@@ -848,7 +1012,7 @@ mod movement_tests {
+             translation: [0.11, -0.97, 0.53],
+             rotation: [0., 0., 0.001, 0.9999995],
+         };
+-        align_movers(&mut rig, std::slice::from_ref(&target), &mut ConversionReport::default()).unwrap();
++        align_movers(&mut rig, &Drawable::default(), std::slice::from_ref(&target), &mut ConversionReport::default()).unwrap();
+         assert_eq!(rig.bones[1].translation.to_f32(), target.translation);
+         assert_eq!(rig.bones[1].rotation.to_f32(), target.rotation);
+         let actual = worlds_any(&rig.bones).unwrap();
+diff --git a/crates/rageconv/src/package/install.rs b/crates/rageconv/src/package/install.rs
+index d930716..4964a2a 100644
+--- a/crates/rageconv/src/package/install.rs
++++ b/crates/rageconv/src/package/install.rs
+@@ -483,6 +483,7 @@ fn stamp_with(
+     hash.update([0]);
+     // MooConvert: cars from before the fix of the far body are converted again
+     hash.update(b"far_body");
++    hash.update(b"window_rail");
+     for p in files {
+         hash.update(p.file_name().unwrap().as_encoded_bytes());
+         hash.update(Sha256::digest(fs::read(p)?))
+diff --git a/crates/rageconv/src/skeleton/derive.rs b/crates/rageconv/src/skeleton/derive.rs
+index 5edd69b..732a844 100644
+--- a/crates/rageconv/src/skeleton/derive.rs
++++ b/crates/rageconv/src/skeleton/derive.rs
+@@ -1059,7 +1059,7 @@ pub(crate) fn emitter_faces(d: &Drawable, bones: &[Bone]) -> Vec<(String, Vec<Fa
+ }
+ 
+ /// Triangles without transparency next to `p`, also those of lamps.
+-pub(super) fn solid_faces_near(d: &Drawable, p: [f64; 3], reach: f64) -> Vec<Face> {
++pub(crate) fn solid_faces_near(d: &Drawable, p: [f64; 3], reach: f64) -> Vec<Face> {
+     let solid = |g: &Geometry| {
+         let shader = usize::try_from(g.shader_index).ok().and_then(|i| d.shaders.get(i));
+         let name = shader.and_then(|s| s.name.as_deref()).unwrap_or("");
+@@ -1236,7 +1236,7 @@ fn faces_near(d: &Drawable, p: [f64; 3], reach: f64, wanted: impl Fn(&Geometry)
+ }
+ 
+ /// Distance along the ray from `p` to the first face.
+-pub(super) fn first_hit(faces: &[Face], p: [f64; 3], dir: [f64; 3]) -> Option<f64> {
++pub(crate) fn first_hit(faces: &[Face], p: [f64; 3], dir: [f64; 3]) -> Option<f64> {
+     let sub = |a: [f64; 3], b: [f64; 3]| [0, 1, 2].map(|k| a[k] - b[k]);
+     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+     let hit = |&[a, b, c]: &Face| {
