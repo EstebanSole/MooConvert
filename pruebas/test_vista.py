@@ -14,7 +14,7 @@ import nucleo, textos
 class ConGaraje(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
-        raiz = Path(tmp.name); self.raiz, self.ordenes = raiz, []
+        raiz = Path(tmp.name); self.raiz, self.ordenes, self.lejos = raiz, [], []
         self.garaje = self.abre()
         for n in ('uno', 'dos'):
             (self.garaje.imports / n).mkdir(); self.garaje._nuevo(n, {})
@@ -27,6 +27,7 @@ class ConGaraje(unittest.TestCase):
     def motor(self, *orden, entorno=None, **_):
         """Hace de motor: apunta lo que se le pide y deja las imagenes."""
         self.ordenes.append((orden[1], entorno['RAGECONV_TEXTURE_CUT']))
+        self.lejos.append(entorno.get('RAGECONV_LIGHT_FAR'))
         if orden[1] == 'gallery':
             (orden[2] / 'preview').mkdir()
             for v in nucleo.VISTAS:
@@ -87,6 +88,30 @@ class Texturas(ConGaraje):
         self.garaje.cambia('uno', texturas=50); self.assertEqual(c['estado'], 'pendiente')
 
 
+class DeLejos(ConGaraje):
+    def test_llega_al_conversor_solo_en_el_coche_elegido(self):
+        self.garaje.cambia('uno', lejos=True)
+        for n in ('uno', 'dos'):
+            for accion in ('prepare', 'install'):
+                self.garaje._motor(self.raiz, n, accion)
+        self.assertEqual(self.lejos, ['1', '1', '0', '0'])
+
+    def test_cambiarlo_obliga_a_convertir_y_se_guarda(self):
+        for c in self.garaje.coches.values():
+            c['estado'] = 'listo'
+        self.garaje.montado = True
+        self.garaje.cambia('uno', lejos=False); self.assertEqual((self.garaje.coches['uno']['estado'], self.garaje.montado), ('listo', True))
+        self.garaje.cambia('uno', lejos=True)
+        self.assertEqual((self.garaje.coches['uno']['estado'], self.garaje.coches['dos']['estado'], self.garaje.montado), ('pendiente', 'listo', False))
+        self.assertIs(self.abre().coches['uno']['lejos'], True)
+        self.assertIn('lejos: ligero', self.garaje.informe('uno')); self.assertIn('lejos: original', self.garaje.informe('dos'))
+
+    def test_vale_con_los_coches_de_antes(self):
+        c = self.garaje.coches['uno']; del c['lejos']; c['estado'] = 'listo'
+        self.garaje._motor(self.raiz, 'uno', 'prepare'); self.assertEqual(self.lejos, ['0'])
+        self.garaje.cambia('uno', texturas=0, lejos=False); self.assertEqual(c['estado'], 'listo')
+
+
 class Versiones(ConGaraje):
     def mira(self, etiqueta, mia='1.9.0'):
         cuerpo = etiqueta if isinstance(etiqueta, bytes) else json.dumps({'tag_name': etiqueta}).encode()
@@ -128,6 +153,14 @@ class LaVentana(ConGaraje):
         self.assertIn('50 %', self.v.filas['uno'].ver.text())
         d = self.dialogo(); self.assertEqual(d.corte, 50); d.cortes[75].click(); d.todos.click()
         self.assertEqual([c['texturas'] for c in self.garaje.coches.values()], [75, 75])
+
+    def test_de_lejos_para_uno_o_para_todos(self):
+        d = self.dialogo(); self.assertFalse(d.lejos); d.lejanos[True].click(); d.este.click()
+        self.assertEqual([(c['lejos'], c['texturas']) for c in self.garaje.coches.values()], [(True, 0), (False, 0)])
+        self.assertIn(textos.t('lejos_fila'), self.v.filas['uno'].ver.text()); self.assertNotIn('(', self.v.filas['dos'].ver.text())
+        d = self.dialogo(); self.assertTrue(d.lejos); d.cortes[25].click(); d.todos.click()
+        self.assertEqual([(c['lejos'], c['texturas']) for c in self.garaje.coches.values()], [(True, 25)] * 2)
+        d = self.dialogo(); d.lejanos[False].click(); d.reject(); self.assertTrue(self.garaje.coches['uno']['lejos'])
 
     def test_al_aligerar_se_ven_las_texturas(self):
         d = self.dialogo(); self.assertEqual((d.vista, d.vistas['texturas'].isEnabled()), ('quarter', False))

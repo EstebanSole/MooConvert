@@ -9,13 +9,13 @@ if (-not (Test-Path $vw)) {
     Invoke-WebRequest "https://github.com/joe85/vehicle-workshop/archive/$commit.zip" -OutFile "$obra/vw.zip"
     Expand-Archive "$obra/vw.zip" $obra -Force
 }
-# Nuestros cambios al conversor: texturas mas ligeras, carroceria a lo lejos y ventanillas dentro de la puerta. Con otros parches, o sin ellos, se vuelve a sacar limpio
-$parches = "$aqui/motor/texturas.patch", "$aqui/motor/niveles.patch", "$aqui/motor/ventanillas.patch"; $marca = "$vw/parche.txt"; $huella = (Get-FileHash $parches).Hash -join ' '
+# Nuestros cambios al conversor: texturas mas ligeras, carroceria a lo lejos, ventanillas dentro de la puerta y coche mas ligero de lejos. Con otros parches, o sin ellos, se vuelve a sacar limpio
+$parches = "$aqui/motor/texturas.patch", "$aqui/motor/niveles.patch", "$aqui/motor/ventanillas.patch", "$aqui/motor/lejos.patch"; $marca = "$vw/parche.txt"; $huella = (Get-FileHash $parches).Hash -join ' '
 if (-not (Test-Path $marca) -or (Get-Content $marca) -ne $huella) {
     Remove-Item -Recurse -Force $vw; Expand-Archive "$obra/vw.zip" $obra -Force
     $env:GIT_CEILING_DIRECTORIES = $obra      # que git no lo confunda con este repositorio
     Push-Location $vw; try { git -c core.autocrlf=false apply --whitespace=nowarn $parches } finally { Pop-Location }
-    if (-not (Test-Path "$vw/crates/rageconv/src/textures/cut.rs")) { throw 'No se han aplicado los parches' }
+    foreach ($nuevo in 'textures/cut.rs', 'convert/simplify.rs') { if (-not (Test-Path "$vw/crates/rageconv/src/$nuevo")) { throw "No se han aplicado los parches: falta $nuevo" } }
     Set-Content $marca $huella
 }
 # Sin rutas de quien lo construye, y sin necesitar Visual C++ en el PC de quien lo usa

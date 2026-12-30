@@ -47,6 +47,8 @@ Las piezas de tuning de un coche no salen como coches: van en un desplegable deb
 
 **Ver y optimizar**, debajo de cada coche, lo enseña dibujado y deja aligerar sus texturas un 25, 50 o 75 %, para ese coche o para todos. Primero comprime las que vienen sin comprimir, que casi no se nota, y solo si no basta baja la resolución de las más grandes. En tres coches de prueba, el recurso pasó de 607 MB a 475, 387 y 298.
 
+Ahí mismo, **De lejos: más ligero** hace que, a partir de unos 15 m, el coche use menos triángulos y, más lejos, texturas más pequeñas. De cerca no cambia. Muchos coches de GTA V solo traen la malla completa y el juego la dibuja entera a cualquier distancia. Con 40 coches a la vista en un PC de prueba, se pasó de 18-20 FPS a 27-28, con el juego limitado a 30. Los cuatro coches de esa prueba pesaron entre un 24 % y un 36 % menos.
+
 De cada coche se puede cambiar el nombre, las llantas (suyas o del juego) y a qué coche de GTA VI se parece al conducir: pulsa encima.
 
 El idioma se cambia arriba a la derecha: español, inglés, portugués, francés y alemán.
@@ -77,7 +79,7 @@ Con Rust, Visual Studio Build Tools (C++), Git y Python 3.10 o posterior:
 pwsh -File construir.ps1
 ```
 
-Descarga Vehicle Workshop 0.1.7, le aplica `motor/texturas.patch` (aligerar texturas), `motor/niveles.patch` (que a lo lejos no falte la carrocería) y `motor/ventanillas.patch` (que al bajar no se salgan de la puerta), lo compila y deja el programa en `obra/dist/MooConvert.exe`.
+Descarga Vehicle Workshop 0.1.7, le aplica `motor/texturas.patch` (aligerar texturas), `motor/niveles.patch` (que a lo lejos no falte la carrocería), `motor/ventanillas.patch` (que al bajar no se salgan de la puerta) y `motor/lejos.patch` (aligerar de lejos), lo compila y deja el programa en `obra/dist/MooConvert.exe`.
 
 | Archivo | Qué es |
 |---|---|

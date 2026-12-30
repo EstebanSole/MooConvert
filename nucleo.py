@@ -235,7 +235,7 @@ class Garaje:
         lineas = [f'MooConvert {VERSION} | Windows {".".join(map(str, sys.getwindowsversion()[:3]))} | {self.idioma or "-"}']
         for k in [n] if n else [k for k, c in self.coches.items() if c['estado'] == 'error']:
             c = self.coches[k]
-            lineas.append(f"\n{k + SUFIJO} | {c['estado']} | base: {c['base'] or 'auto'} | llantas: {c['llantas']} | texturas: -{c.get('texturas', 0)} %")
+            lineas.append(f"\n{k + SUFIJO} | {c['estado']} | base: {c['base'] or 'auto'} | llantas: {c['llantas']} | texturas: -{c.get('texturas', 0)} % | lejos: {'ligero' if c.get('lejos') else 'original'}")
             if c['error']:
                 lineas.append(f"{c['error'][0]}: {t(c['error'][0], **c['error'][1])}")
             carpeta = self.imports / k
@@ -257,7 +257,7 @@ class Garaje:
             os.replace(h, d / 'handling.meta.txt')
         self.montado = False
         shutil.rmtree(self.datos / 'vistas' / n, ignore_errors=True)
-        self.coches[n] = {'nombre': nombre_bonito(d, n, nombres), 'base': '', 'llantas': 'juego', 'texturas': 0, 'estado': 'pendiente', 'error': ''}
+        self.coches[n] = {'nombre': nombre_bonito(d, n, nombres), 'base': '', 'llantas': 'juego', 'texturas': 0, 'lejos': False, 'estado': 'pendiente', 'error': ''}
 
     def piezas(self, n):
         """Las piezas de tuning que van con un coche."""
@@ -357,8 +357,8 @@ class Garaje:
 
     def cambia(self, n, **opciones):
         c = self.coches[n]
-        c.setdefault('texturas', 0)     # los de antes de la 1.1 no lo llevan
-        rehacer = any(k in opciones and opciones[k] != c[k] for k in ('base', 'llantas', 'texturas'))
+        c.setdefault('texturas', 0); c.setdefault('lejos', False)       # los de versiones anteriores no lo llevan
+        rehacer = any(k in opciones and opciones[k] != c[k] for k in ('base', 'llantas', 'texturas', 'lejos'))
         nombre = opciones.get('nombre', c['nombre']) != c['nombre']
         self.montado = self.montado and all(c[k] == v for k, v in opciones.items() if k != 'nombre')
         c.update(opciones)
@@ -398,7 +398,7 @@ class Garaje:
 
     def _motor(self, mods, n, accion):
         return ejecuta(MOTOR / 'rageconv.exe', 'workshop', mods / 'stream' / 'vehicles', self.imports, n + SUFIJO, accion, self.ref,
-                       entorno={'RAGECONV_TEXTURE_CUT': str(self.coches[n].get('texturas', 0))})
+                       entorno={'RAGECONV_TEXTURE_CUT': str(self.coches[n].get('texturas', 0)), 'RAGECONV_LIGHT_FAR': str(int(self.coches[n].get('lejos', False)))})
 
     def vista(self, n, corte=0):
         """Dibuja el coche con las texturas asi de aligeradas. Devuelve la carpeta de las imagenes, lo que pesan las texturas
