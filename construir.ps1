@@ -2,20 +2,20 @@
 # Uso: pwsh -File construir.ps1
 $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true
 $aqui = $PSScriptRoot; $obra = if ($env:MOOCONVERT_OBRA) { $env:MOOCONVERT_OBRA } else { Join-Path $aqui 'obra' }
-$commit = 'a5cf22227eb5b9f139c00bcbfc3018ca3c4fe4ff'   # Vehicle Workshop v0.1.7, con motor/texturas.patch
+$commit = 'a5cf22227eb5b9f139c00bcbfc3018ca3c4fe4ff'   # Vehicle Workshop v0.1.7, con los parches de motor/
 New-Item -ItemType Directory -Force $obra | Out-Null
 $vw = Join-Path $obra "vehicle-workshop-$commit"
 if (-not (Test-Path $vw)) {
     Invoke-WebRequest "https://github.com/joe85/vehicle-workshop/archive/$commit.zip" -OutFile "$obra/vw.zip"
     Expand-Archive "$obra/vw.zip" $obra -Force
 }
-# Nuestro unico cambio al conversor: aligerar las texturas. Con otro parche, o sin el, se vuelve a sacar limpio
-$parche = "$aqui/motor/texturas.patch"; $marca = "$vw/parche.txt"; $huella = (Get-FileHash $parche).Hash
+# Nuestros cambios al conversor: aligerar las texturas y no perder la carroceria a lo lejos. Con otros parches, o sin ellos, se vuelve a sacar limpio
+$parches = "$aqui/motor/texturas.patch", "$aqui/motor/niveles.patch"; $marca = "$vw/parche.txt"; $huella = (Get-FileHash $parches).Hash -join ' '
 if (-not (Test-Path $marca) -or (Get-Content $marca) -ne $huella) {
     Remove-Item -Recurse -Force $vw; Expand-Archive "$obra/vw.zip" $obra -Force
     $env:GIT_CEILING_DIRECTORIES = $obra      # que git no lo confunda con este repositorio
-    Push-Location $vw; try { git -c core.autocrlf=false apply --whitespace=nowarn $parche } finally { Pop-Location }
-    if (-not (Test-Path "$vw/crates/rageconv/src/textures/cut.rs")) { throw 'No se ha aplicado texturas.patch' }
+    Push-Location $vw; try { git -c core.autocrlf=false apply --whitespace=nowarn $parches } finally { Pop-Location }
+    if (-not (Test-Path "$vw/crates/rageconv/src/textures/cut.rs")) { throw 'No se han aplicado los parches' }
     Set-Content $marca $huella
 }
 # Sin rutas de quien lo construye, y sin necesitar Visual C++ en el PC de quien lo usa
