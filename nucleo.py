@@ -6,7 +6,7 @@ from pathlib import Path
 
 from textos import t
 
-VERSION = '1.1.0'
+VERSION = '1.2.0'
 AQUI = Path(getattr(sys, '_MEIPASS', None) or Path(__file__).resolve().parent)   # en el .exe, lo de dentro
 MOTOR = AQUI / 'motor'
 SUFIJO = '_gta5'                    # lo pone el conversor al nombre de cada coche
