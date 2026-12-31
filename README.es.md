@@ -77,7 +77,7 @@ Con Rust, Visual Studio Build Tools (C++), Git y Python 3.10 o posterior:
 pwsh -File construir.ps1
 ```
 
-Descarga Vehicle Workshop 0.1.7, le aplica `motor/texturas.patch` (aligerar texturas) y `motor/niveles.patch` (que a lo lejos no falte la carrocería), lo compila y deja el programa en `obra/dist/MooConvert.exe`.
+Descarga Vehicle Workshop 0.1.7, le aplica `motor/texturas.patch` (aligerar texturas), `motor/niveles.patch` (que a lo lejos no falte la carrocería) y `motor/ventanillas.patch` (que al bajar no se salgan de la puerta), lo compila y deja el programa en `obra/dist/MooConvert.exe`.
 
 | Archivo | Qué es |
 |---|---|

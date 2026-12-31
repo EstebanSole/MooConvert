@@ -78,7 +78,7 @@ With Rust, Visual Studio Build Tools (C++), Git and Python 3.10 or later:
 pwsh -File construir.ps1
 ```
 
-It downloads Vehicle Workshop 0.1.7, applies `motor/texturas.patch` (lighter textures) and `motor/niveles.patch` (no missing body in the distance), compiles it and leaves the program in `obra/dist/MooConvert.exe`.
+It downloads Vehicle Workshop 0.1.7, applies `motor/texturas.patch` (lighter textures), `motor/niveles.patch` (no missing body in the distance) and `motor/ventanillas.patch` (lowered windows stay inside the door), compiles it and leaves the program in `obra/dist/MooConvert.exe`.
 
 | File | What it is |
 |---|---|
