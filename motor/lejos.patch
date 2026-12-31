@@ -1,0 +1,594 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 263daa3..439d56f 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -17,6 +17,12 @@ dependencies = [
+  "memchr",
+ ]
+ 
++[[package]]
++name = "autocfg"
++version = "1.5.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
++
+ [[package]]
+ name = "base64"
+ version = "0.22.1"
+@@ -147,6 +153,15 @@ dependencies = [
+  "zlib-rs",
+ ]
+ 
++[[package]]
++name = "float-cmp"
++version = "0.10.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b09cf3155332e944990140d967ff5eceb70df778b34f77d8075db46e4704e6d8"
++dependencies = [
++ "num-traits",
++]
++
+ [[package]]
+ name = "foldhash"
+ version = "0.2.0"
+@@ -230,6 +245,18 @@ version = "2.8.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
+ 
++[[package]]
++name = "meshopt"
++version = "0.6.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e01e77ead21976b3a9f01ec1724f766923da74f0726364e2b0f425658935d71a"
++dependencies = [
++ "bitflags",
++ "cc",
++ "float-cmp",
++ "thiserror",
++]
++
+ [[package]]
+ name = "miniz_oxide"
+ version = "0.8.9"
+@@ -250,6 +277,15 @@ dependencies = [
+  "simd-adler32",
+ ]
+ 
++[[package]]
++name = "num-traits"
++version = "0.2.19"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
++dependencies = [
++ "autocfg",
++]
++
+ [[package]]
+ name = "once_cell"
+ version = "1.21.4"
+@@ -321,6 +357,7 @@ dependencies = [
+  "base64",
+  "flate2",
+  "memchr",
++ "meshopt",
+  "png",
+  "quick-xml",
+  "regex",
+@@ -415,7 +452,7 @@ checksum = "d540f220d3187173da220f885ab66608367b6574e925011a9353e4badda91d79"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.114",
+ ]
+ 
+ [[package]]
+@@ -467,6 +504,17 @@ dependencies = [
+  "unicode-ident",
+ ]
+ 
++[[package]]
++name = "syn"
++version = "3.0.12"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b72eeaa69e2cd64084ba427a92c2838858189ee7942021345e2e5cedf20f3ae5"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "unicode-ident",
++]
++
+ [[package]]
+ name = "tempfile"
+ version = "3.27.0"
+@@ -498,6 +546,27 @@ dependencies = [
+  "paste",
+ ]
+ 
++[[package]]
++name = "thiserror"
++version = "2.0.27"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ea02127266918ef4da7ab8c4599b7fbd21e7bc6627fc2454b9834b3a17cfb7c6"
++dependencies = [
++ "thiserror-impl",
++]
++
++[[package]]
++name = "thiserror-impl"
++version = "2.0.27"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "8affb847cf9e2042115052c2c7103652ebffd3a83225849e2434b0266e7a0e1f"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "syn 3.0.12",
++ "unicode-ident",
++]
++
+ [[package]]
+ name = "typenum"
+ version = "1.20.1"
+diff --git a/crates/rageconv/Cargo.toml b/crates/rageconv/Cargo.toml
+index 6cc474d..74453d2 100644
+--- a/crates/rageconv/Cargo.toml
++++ b/crates/rageconv/Cargo.toml
+@@ -27,3 +27,5 @@ serde = { version = "1", features = ["derive"] }
+ memchr = "2"
+ png = "0.18"
+ texpresso = "2.0.2"
++
++meshopt = "0.6"
+diff --git a/crates/rageconv/src/convert/mod.rs b/crates/rageconv/src/convert/mod.rs
+index e595cac..ad7bec0 100644
+--- a/crates/rageconv/src/convert/mod.rs
++++ b/crates/rageconv/src/convert/mod.rs
+@@ -16,6 +16,7 @@ pub mod pipeline;
+ pub mod plates;
+ pub mod shell;
+ pub mod signals;
++pub mod simplify;
+ mod squares;
+ pub mod strays;
+ pub mod tail_lamps;
+diff --git a/crates/rageconv/src/convert/pipeline.rs b/crates/rageconv/src/convert/pipeline.rs
+index 6f54ee1..49d1124 100644
+--- a/crates/rageconv/src/convert/pipeline.rs
++++ b/crates/rageconv/src/convert/pipeline.rs
+@@ -993,6 +993,7 @@ fn convert_level(
+     levels: &mut BodyLevels,
+ ) -> Result<ConversionResult, String> {
+     use std::time::Instant;
++    crate::textures::cut::set_farthest(o.level.as_deref() == Some(""));
+     if o.textures != "pack" && o.textures != "embedded" {
+         return Err(format!("textures must be 'pack' or 'embedded', not '{}'", o.textures));
+     }
+@@ -1214,6 +1215,7 @@ fn convert_level(
+         lod_distances: o.lod_distances.clone(),
+         prune_shaders: o.prune_shaders.unwrap_or(o.lods.is_some()),
+         lowest_detail: o.level.as_deref() == Some(""),
++        lighter_level: o.level.clone().filter(|_| crate::convert::simplify::enabled()),
+         available_textures: Some(lowercase_keys),
+         secondary_color: secondary,
+         texture_assets: Some(assets),
+@@ -1547,6 +1549,8 @@ pub fn convert_levels(
+     let (high, mid) = (&plan[0], &plan[1]);
+     if base.plate.is_none() && high.source != mid.source && level_suffix(&mid.source).is_empty()
+         && matches!(mid.lods.as_slice(), [a, b] if a == b)
++        && !(crate::convert::simplify::enabled()
++            && crate::convert::simplify::as_full((&high.source, high.lods[0]), (&mid.source, mid.lods[0]))?)
+     {
+         levels.near = Some((high.source.clone(), high.lods[0]));
+     }
+diff --git a/crates/rageconv/src/convert/simplify.rs b/crates/rageconv/src/convert/simplify.rs
+new file mode 100644
+index 0000000..4b04547
+--- /dev/null
++++ b/crates/rageconv/src/convert/simplify.rs
+@@ -0,0 +1,339 @@
++//! MooConvert: a lighter body for the far levels. Many GTA V cars bring only the full mesh, so the game draws all of
++//! it at any distance. The _hi level keeps every triangle.
++use crate::ir::{Drawable, Geometry};
++use crate::value::{DType, NdArray};
++use meshopt::SimplifyOptions as Options;
++use std::collections::HashMap;
++
++pub const ENV: &str = "RAGECONV_LIGHT_FAR";
++/// How much of the texture weight the farthest level leaves out, in percent, unless the car asks for more.
++pub const FAR_CUT: usize = 75;
++
++pub fn enabled() -> bool {
++    std::env::var(ENV).is_ok_and(|v| v.trim() == "1")
++}
++
++/// How far the surface may move, in metres, and what a change of normal, texture position or colour counts, also in metres.
++#[derive(Clone, Copy)]
++struct Limit {
++    error: f32,
++    normal: f32,
++    uv: f32,
++    colour: f32,
++}
++struct Level {
++    paint: Limit,
++    trim: Limit,
++    inside: Limit,
++}
++/// A few degrees in the normals already show in the reflections of the paint. The black trims, the chrome and the engine
++/// need less care, and the seats and the dashboard the least.
++const MID: Level = Level {
++    paint: Limit { error: 0.003, normal: 2., uv: 0.005, colour: 0.05 },
++    trim: Limit { error: 0.004, normal: 1., uv: 0.005, colour: 0.05 },
++    inside: Limit { error: 0.005, normal: 0.15, uv: 0.005, colour: 0.05 },
++};
++const FAR: Level = Level {
++    paint: Limit { error: 0.01, normal: 6., uv: 0.005, colour: 0.1 },
++    trim: Limit { error: 0.015, normal: 3., uv: 0.02, colour: 0.1 },
++    inside: Limit { error: 0.02, normal: 0.6, uv: 0.02, colour: 0.1 },
++};
++/// Meshes with fewer triangles stay as they are.
++const SMALLEST: usize = 100;
++
++/// Whether the middle body of the car is about as heavy as its near one. The lighter one then fills both slots of _mid:
++/// with the near body in the first slot the file would carry both and weigh more than before.
++pub fn as_full(near: (&str, usize), middle: (&str, usize)) -> Result<bool, String> {
++    let count = |(path, slot): (&str, usize)| {
++        crate::gta5::read_yft(path).map(|f| triangles(&f.fragment.drawable, slot)).map_err(|e| format!("{e:?}"))
++    };
++    Ok(count(middle)? * 10 >= count(near)? * 9)
++}
++
++fn triangles(d: &Drawable, slot: usize) -> usize {
++    d.lods.get(slot).and_then(|l| l.as_ref()).map_or(0, |l| l.models.iter().flat_map(|m| &m.geometries).map(|g| g.indices.size() / 3).sum())
++}
++
++/// Makes the meshes of a far level lighter. Returns the triangles before and after, or nothing if the level is not far.
++pub fn lighten(d: &mut Drawable, level: Option<&str>) -> Option<(usize, usize)> {
++    let limits = match level? {
++        "_mid" => MID,
++        "" => FAR,
++        _ => return None,
++    };
++    let shaders: Vec<String> = d.shaders.iter().map(|s| s.name.clone().unwrap_or_default().to_lowercase()).collect();
++    let mut total = (0, 0);
++    for g in d.lods.iter_mut().flatten().flat_map(|l| &mut l.models).flat_map(|m| &mut m.geometries) {
++        let shader = usize::try_from(g.shader_index).ok().and_then(|i| shaders.get(i)).map_or("", |s| s.as_str());
++        total.0 += g.indices.size() / 3;
++        // the panes are matched one by one with their physics
++        if !shader.contains("glass") {
++            let paint = shader.contains("paint");
++            let limit = if paint {
++                limits.paint
++            } else if shader.contains("interior") || shader.contains("dash") {
++                limits.inside
++            } else {
++                limits.trim
++            };
++            simplify(g, limit, !paint);
++        }
++        total.1 += g.indices.size() / 3;
++    }
++    Some(total)
++}
++
++/// `loose` also joins vertices across texture seams.
++fn simplify(g: &mut Geometry, limit: Limit, loose: bool) {
++    let count = g.vertices.count();
++    let old: Vec<u32> = (0..g.indices.size()).map(|i| g.indices.get_int(i) as u32).collect();
++    if old.len() < SMALLEST * 3 || old.iter().any(|&i| i as usize >= count) {
++        return;
++    }
++    let stride = g.vertices.positions.shape[1];
++    let xyz: Vec<[f32; 3]> = g.vertices.positions.as_f64_vec().chunks_exact(stride).map(|p| [p[0] as f32, p[1] as f32, p[2] as f32]).collect();
++    // the library measures attributes against the size of the mesh: this turns them into metres
++    let (mut low, mut high) = ([f32::MAX; 3], [f32::MIN; 3]);
++    for p in &xyz {
++        for k in 0..3 {
++            low[k] = low[k].min(p[k]);
++            high[k] = high[k].max(p[k]);
++        }
++    }
++    let size = (0..3).map(|k| high[k] - low[k]).fold(1e-6, f32::max);
++    let normals = g.vertices.normals.as_ref().map(|a| (a.as_f64_vec(), a.shape[1]));
++    let uvs = g.vertices.uvs.first().and_then(|a| a.as_ref()).map(|a| (a.as_f64_vec(), a.shape[1]));
++    // GTA V keeps the shadows of the body in the first colour, and the paint shows them
++    let colours = g.vertices.colors.first().and_then(|a| a.as_ref()).map(|a| (a.as_f64_vec().iter().map(|x| x / 255.).collect::<Vec<_>>(), a.shape[1]));
++    let mut attributes = vec![];
++    if let Some((values, stride)) = &normals {
++        attributes.push((values, *stride, 3, limit.normal / size));
++    }
++    if let Some((values, stride)) = &uvs {
++        attributes.push((values, *stride, 2, limit.uv / size));
++    }
++    if let Some((values, stride)) = &colours {
++        attributes.push((values, *stride, *stride, limit.colour / size));
++    }
++    let weights: Vec<f32> = attributes.iter().flat_map(|a| vec![a.3; a.2]).collect();
++    let data: Vec<f32> = (0..count).flat_map(|i| attributes.iter().flat_map(move |(v, stride, n, _)| (0..*n).map(move |k| v[i * stride + k] as f32))).collect();
++    let locked = joints(g, &old, count);
++
++    let strict = Options::ErrorAbsolute | Options::Prune;
++    let reduce = |error: f32, options| {
++        meshopt::simplify_with_attributes_and_locks_decoder(&old, &xyz, &data, &weights, weights.len() * 4, &locked, 0, error, options, None)
++    };
++    // the validator wants the stored normals to match the surface: native cars go down to 0.74
++    let before = normals.as_ref().map(|(n, stride)| agreement(&old, &xyz, n, *stride));
++    let fits = |new: &Vec<u32>| normals.as_ref().zip(before).is_none_or(|((n, stride), before)| {
++        let now = agreement(new, &xyz, n, *stride);
++        now.0 >= before.0.min(0.78) && now.1 >= before.1.min(0.85)
++    });
++    let options = if loose { strict | Options::Permissive } else { strict };
++    let new = [(limit.error, options), (limit.error, strict), (limit.error / 4., strict)].into_iter().map(|(e, o)| reduce(e, o)).find(fits);
++    if let Some(new) = new.filter(|n| n.len() >= 3 && n.len() < old.len()) {
++        keep(g, &new, count);
++    }
++}
++
++/// The vertices of triangles that join two moving parts: they stay where they are.
++fn joints(g: &Geometry, indices: &[u32], count: usize) -> Vec<bool> {
++    let mut locked = vec![false; count];
++    if let (Some(bones), Some(weights)) = (&g.vertices.blend_indices, &g.vertices.blend_weights) {
++        let (n, bones, weights) = (bones.shape[1], bones.as_f64_vec(), weights.as_f64_vec());
++        let main: Vec<f64> = (0..count).map(|v| {
++            (v * n..(v + 1) * n).max_by(|&a, &b| weights[a].total_cmp(&weights[b])).map_or(0., |i| bones[i])
++        }).collect();
++        for t in indices.chunks_exact(3) {
++            if t.iter().any(|&v| main[v as usize] != main[t[0] as usize]) {
++                for &v in t {
++                    locked[v as usize] = true;
++                }
++            }
++        }
++    }
++    locked
++}
++
++/// The middle cosine between each stored normal and its triangles, and the share of triangles that wind with theirs.
++fn agreement(indices: &[u32], xyz: &[[f32; 3]], normals: &[f64], stride: usize) -> (f64, f64) {
++    let normal = |v: u32, k: usize| normals[v as usize * stride + k];
++    let mut faces = HashMap::<u32, [f64; 3]>::new();
++    let mut good = 0;
++    for t in indices.chunks_exact(3) {
++        let p = [t[0], t[1], t[2]].map(|v| xyz[v as usize].map(f64::from));
++        let side = |i: usize| -> [f64; 3] { std::array::from_fn(|k| p[i][k] - p[0][k]) };
++        let (a, b) = (side(1), side(2));
++        let face = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
++        good += ((0..3).map(|k| face[k] * t.iter().map(|&v| normal(v, k)).sum::<f64>()).sum::<f64>() > 0.) as usize;
++        for &v in t {
++            let sum = faces.entry(v).or_default();
++            for k in 0..3 {
++                sum[k] += face[k];
++            }
++        }
++    }
++    let mut all: Vec<f64> = faces.iter().filter_map(|(&v, f)| {
++        let length = f.iter().map(|x| x * x).sum::<f64>().sqrt();
++        (length > 1e-12).then(|| (0..3).map(|k| f[k] / length * normal(v, k)).sum())
++    }).collect();
++    if all.is_empty() {
++        return (1., 1.);
++    }
++    let middle = all.len() / 2;
++    (*all.select_nth_unstable_by(middle, f64::total_cmp).1, good as f64 / (indices.len() / 3) as f64)
++}
++
++/// Leaves only these triangles and the vertices they use.
++fn keep(g: &mut Geometry, indices: &[u32], count: usize) {
++    let (mut place, mut used) = (vec![u32::MAX; count], vec![]);
++    let indices: Vec<u32> = indices.iter().map(|&i| {
++        let p = &mut place[i as usize];
++        if *p == u32::MAX {
++            *p = used.len() as u32;
++            used.push(i as usize);
++        }
++        *p
++    }).collect();
++    let rows = |a: &mut NdArray| {
++        let row = a.data.len() / a.shape[0];
++        a.data = used.iter().flat_map(|i| a.data[i * row..(i + 1) * row].iter().copied()).collect();
++        a.shape[0] = used.len();
++    };
++    let v = &mut g.vertices;
++    rows(&mut v.positions);
++    [&mut v.normals, &mut v.tangents, &mut v.blend_indices, &mut v.blend_weights].into_iter().flatten().for_each(rows);
++    v.uvs.iter_mut().chain(&mut v.colors).flatten().for_each(rows);
++    v.extra_tangents.0.iter_mut().chain(v.extra_streams.0.iter_mut()).for_each(|(_, a)| rows(a));
++    g.indices.shape[0] = if g.indices.shape.len() == 1 { indices.len() } else { indices.len() / 3 };
++    g.indices.data = match g.indices.dtype {
++        DType::U16 => indices.iter().flat_map(|&i| (i as u16).to_le_bytes()).collect(),
++        DType::U32 | DType::I32 => indices.iter().flat_map(|&i| i.to_le_bytes()).collect(),
++        DType::I64 | DType::U64 => indices.iter().flat_map(|&i| u64::from(i).to_le_bytes()).collect(),
++        _ => unreachable!("indices are whole numbers"),
++    };
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::ir::{Lod, Model, Shader, VertexData};
++
++    const SIDE: usize = 40;
++
++    /// A flat sheet of one metre. Its right half follows another bone.
++    fn sheet(shader: &str) -> Drawable {
++        let at = |i: usize| ((i % SIDE) as f32 / (SIDE - 1) as f32, (i / SIDE) as f32 / (SIDE - 1) as f32);
++        let n = SIDE * SIDE;
++        let indices: Vec<u16> = (0..n).filter(|i| i % SIDE < SIDE - 1 && i / SIDE < SIDE - 1).flat_map(|i| {
++            [i, i + 1, i + SIDE, i + 1, i + SIDE + 1, i + SIDE].map(|i| i as u16)
++        }).collect();
++        let vertices = VertexData {
++            positions: NdArray::from_f32(vec![n, 3], &(0..n).flat_map(|i| [at(i).0, at(i).1, 0.]).collect::<Vec<_>>()),
++            normals: Some(NdArray::from_f32(vec![n, 3], &[0f32, 0., 1.].repeat(n))),
++            uvs: vec![Some(NdArray::from_f32(vec![n, 2], &(0..n).flat_map(|i| [at(i).0, at(i).1]).collect::<Vec<_>>()))],
++            blend_indices: Some(NdArray::from_u16(vec![n, 1], &(0..n).map(|i| (i % SIDE >= SIDE / 2) as u16).collect::<Vec<_>>())),
++            blend_weights: Some(NdArray::from_f32(vec![n, 1], &vec![1f32; n])),
++            ..Default::default()
++        };
++        let g = Geometry { vertices, indices: NdArray::from_u16(vec![indices.len()], &indices), ..Default::default() };
++        let lod = Lod { models: vec![Model { geometries: vec![g], ..Default::default() }], distance: 30., ..Default::default() };
++        Drawable { shaders: vec![Shader { name: Some(shader.into()), ..Default::default() }], lods: vec![Some(lod)], ..Default::default() }
++    }
++
++    fn geometry(d: &Drawable) -> &Geometry {
++        &d.lods[0].as_ref().unwrap().models[0].geometries[0]
++    }
++
++    #[test]
++    fn a_flat_sheet_keeps_its_shape_and_the_joint_between_two_parts() {
++        for (level, shader) in [("_mid", "vehicle_paint1"), ("", "vehicle_interior")] {
++            let mut d = sheet(shader);
++            let (before, after) = lighten(&mut d, Some(level)).unwrap();
++            assert_eq!(before, 2 * (SIDE - 1) * (SIDE - 1));
++            assert!(after * 5 < before, "{level}: {before} to {after}");
++            let g = geometry(&d);
++            let v = &g.vertices;
++            let n = v.count();
++            assert!((0..g.indices.size()).all(|i| (g.indices.get_int(i) as usize) < n));
++            for a in [v.normals.as_ref(), v.uvs[0].as_ref(), v.blend_indices.as_ref(), v.blend_weights.as_ref()] {
++                assert_eq!(a.unwrap().shape[0], n);
++            }
++            let (p, uv, bone) = (v.positions.as_f64_vec(), v.uvs[0].as_ref().unwrap().as_f64_vec(), v.blend_indices.as_ref().unwrap().as_f64_vec());
++            // each vertex keeps its own values, and the corners are still there
++            assert!((0..n).all(|i| p[i * 3] == uv[i * 2] && p[i * 3 + 1] == uv[i * 2 + 1] && (p[i * 3] > 0.5) == (bone[i] == 1.)));
++            for corner in [[0., 0.], [1., 0.], [0., 1.], [1., 1.]] {
++                assert!(p.chunks(3).any(|p| p[..2] == corner));
++            }
++            let columns = [SIDE / 2 - 1, SIDE / 2].map(|c| (c as f32 / (SIDE - 1) as f32) as f64);
++            assert!(columns.iter().all(|c| p.chunks(3).filter(|p| p[0] == *c).count() == SIDE));
++        }
++    }
++
++    #[test]
++    fn the_near_level_and_the_glass_stay() {
++        let mut near = sheet("vehicle_paint1");
++        assert_eq!((lighten(&mut near, Some("_hi")), lighten(&mut near, None)), (None, None));
++        assert_eq!(geometry(&near).vertices.count(), SIDE * SIDE);
++        let mut glass = sheet("vehicle_vehGLASS");
++        let (before, after) = lighten(&mut glass, Some("")).unwrap();
++        assert_eq!(before, after);
++    }
++
++    /// Reflections follow the normals, so on paint they may only turn a few degrees anywhere.
++    #[test]
++    fn paint_keeps_its_reflections() {
++        let n = SIDE * SIDE;
++        let tilt = |x: f64| 0.35 * (x * 18.).sin();
++        for level in ["_mid", ""] {
++            let mut d = sheet("vehicle_paint1");
++            let before = geometry(&d).vertices.positions.as_f64_vec();
++            let normals: Vec<f32> = (0..n).flat_map(|i| {
++                let t = tilt(before[i * 3]);
++                [t.sin() as f32, 0., t.cos() as f32]
++            }).collect();
++            d.lods[0].as_mut().unwrap().models[0].geometries[0].vertices.normals = Some(NdArray::from_f32(vec![n, 3], &normals));
++            let (old, new) = lighten(&mut d, Some(level)).unwrap();
++            assert!(new < old, "{level}");
++            let g = geometry(&d);
++            let (p, normals) = (g.vertices.positions.as_f64_vec(), g.vertices.normals.as_ref().unwrap().as_f64_vec());
++            let triangles: Vec<[usize; 3]> = (0..g.indices.size() / 3).map(|t| [0, 1, 2].map(|k| g.indices.get_int(t * 3 + k) as usize)).collect();
++            for i in 0..n {
++                let (x, y) = (before[i * 3], before[i * 3 + 1]);
++                let area = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
++                let found = triangles.iter().find_map(|t| {
++                    let [a, b, c] = t.map(|v| [p[v * 3], p[v * 3 + 1]]);
++                    let all = area(a, b, c);
++                    let w = [area([x, y], b, c) / all, area(a, [x, y], c) / all, area(a, b, [x, y]) / all];
++                    w.iter().all(|w| *w > -1e-6).then(|| [0, 2].map(|k| (0..3).map(|j| w[j] * normals[t[j] * 3 + k]).sum::<f64>()))
++                });
++                let [nx, nz] = found.expect("the sheet has no holes");
++                let turned = (nx.atan2(nz) - tilt(x)).to_degrees().abs();
++                assert!(turned < 5., "{level}: {turned:.1} degrees at {x:.2}");
++            }
++        }
++    }
++
++    #[test]
++    fn a_lighter_middle_body_counts_fewer_triangles() {
++        let full = sheet("vehicle_paint1");
++        let mut light = full.clone();
++        lighten(&mut light, Some("_mid"));
++        assert!(triangles(&light, 0) < triangles(&full, 0));
++        assert_eq!(triangles(&full, 0), geometry(&full).indices.size() / 3);
++        assert_eq!(triangles(&full, 3), 0);
++    }
++
++    #[test]
++    fn normals_that_do_not_match_are_seen() {
++        let d = sheet("vehicle_paint1");
++        let g = geometry(&d);
++        let indices: Vec<u32> = (0..g.indices.size()).map(|i| g.indices.get_int(i) as u32).collect();
++        let xyz: Vec<[f32; 3]> = g.vertices.positions.as_f64_vec().chunks(3).map(|p| [p[0] as f32, p[1] as f32, p[2] as f32]).collect();
++        let normals = g.vertices.normals.as_ref().unwrap().as_f64_vec();
++        let turned: Vec<f64> = normals.iter().map(|x| -x).collect();
++        assert_eq!(agreement(&indices, &xyz, &normals, 3), (1., 1.));
++        assert_eq!(agreement(&indices, &xyz, &turned, 3), (-1., 0.));
++        assert_eq!(agreement(&[], &xyz, &normals, 3), (1., 1.));
++    }
++}
+diff --git a/crates/rageconv/src/gta6/from_v.rs b/crates/rageconv/src/gta6/from_v.rs
+index 47a4f59..ab8ffd2 100644
+--- a/crates/rageconv/src/gta6/from_v.rs
++++ b/crates/rageconv/src/gta6/from_v.rs
+@@ -438,6 +438,8 @@ pub struct PrepareOptions {
+     pub prune_shaders: bool,
+     pub derived_bones: String,
+     pub lowest_detail: bool,
++    /// MooConvert: the level whose meshes are made lighter.
++    pub lighter_level: Option<String>,
+     pub available_textures: Option<HashSet<String>>,
+     pub secondary_color: Option<[u8; 3]>,
+     pub texture_assets: Option<HashMap<String, Texture>>,
+@@ -1015,7 +1017,12 @@ pub(crate) fn prepare_level(
+         derived_bones: dplan.as_dict(),
+     };
+     let mut finishes = Vec::new();
+-    let (mut shaders, mut lods, sel) = materials_and_geometry(g5, d5, &stage, &reg, o, report, &mut finishes)?;
++    // MooConvert: only now, because the joints and the physics above are worked out from the full mesh
++    let mut light = o.lighter_level.is_some().then(|| d5.clone());
++    if let Some((before, after)) = light.as_mut().and_then(|d| crate::convert::simplify::lighten(d, o.lighter_level.as_deref())) {
++        report.add("approximation", "geometry", format!("Lighter body for the distance: {before} triangles to {after}"));
++    }
++    let (mut shaders, mut lods, sel) = materials_and_geometry(g5, light.as_ref().unwrap_or(d5), &stage, &reg, o, report, &mut finishes)?;
+     if o.prune_shaders {
+         let mut used: Vec<i64> = lods.iter().flatten().flat_map(|l| &l.models).flat_map(|m| &m.geometries).map(|g| g.shader_index).collect();
+         used.sort();
+diff --git a/crates/rageconv/src/package/install.rs b/crates/rageconv/src/package/install.rs
+index 4964a2a..7dbbc6c 100644
+--- a/crates/rageconv/src/package/install.rs
++++ b/crates/rageconv/src/package/install.rs
+@@ -521,6 +521,9 @@ fn stamp_with(
+         hash.update(b"texture_cut");
+         hash.update(cut.to_le_bytes());
+     }
++    if rageconv::convert::simplify::enabled() {
++        hash.update(b"light_far");
++    }
+     Ok(digest(&hash.finalize()))
+ }
+ // Publish settings on the import volume with the same rollback as the package.
+diff --git a/crates/rageconv/src/textures/cut.rs b/crates/rageconv/src/textures/cut.rs
+index 4794d14..5939b16 100644
+--- a/crates/rageconv/src/textures/cut.rs
++++ b/crates/rageconv/src/textures/cut.rs
+@@ -11,9 +11,20 @@ pub const ENV: &str = "RAGECONV_TEXTURE_CUT";
+ /// No texture goes below this side.
+ const SMALLEST: i64 = 512;
+ 
++thread_local! {
++    static FARTHEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++}
++
++/// Says whether this thread is now converting the level that is only seen from far away.
++pub fn set_farthest(yes: bool) {
++    FARTHEST.set(yes);
++}
++
+ /// How much of the texture weight to leave out, in percent. 0: nothing.
+ pub fn percent() -> usize {
+-    std::env::var(ENV).ok().and_then(|s| s.trim().parse().ok()).filter(|p| *p <= 90).unwrap_or(0)
++    use crate::convert::simplify;
++    let asked = std::env::var(ENV).ok().and_then(|s| s.trim().parse().ok()).filter(|p| *p <= 90).unwrap_or(0);
++    if FARTHEST.get() && simplify::enabled() { asked.max(simplify::FAR_CUT) } else { asked }
+ }
+ 
+ /// What is done to one texture.

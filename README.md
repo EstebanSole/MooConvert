@@ -55,6 +55,8 @@ Tuning parts are not listed as cars: they are in a drop-down under their car and
 
 **View and optimize**, under each car, shows it drawn and lets you make its textures 25, 50 or 75% lighter, for that car or for all of them. Uncompressed textures are compressed first, which hardly shows; only if that is not enough do the largest ones lose resolution. With three test cars, the resource went from 607 MB to 475, 387 and 298.
 
+In the same place, **From afar: lighter** makes the car use fewer triangles beyond about 15 m and, further away, smaller textures. Up close nothing changes. Many GTA V cars bring only the full mesh, and the game draws all of it at any distance. With 40 cars in view on a test PC, it went from 18-20 FPS to 27-28, with the game capped at 30. The four cars in that test weighed 24% to 36% less.
+
 On start it asks GitHub whether there is a new version and, if so, says it at the top. It downloads nothing and sends nothing about your cars, and you can turn it off in **Settings**. It uses the internet for nothing else.
 
 **VI:MP 0.3.9** does not load new cars; this is fixed from beta 0.3.10. To see them on your own PC, join your server once, leave, close the game and press **Settings > Prepare my PC**. Other players on 0.3.9 will not see them.
@@ -78,7 +80,7 @@ With Rust, Visual Studio Build Tools (C++), Git and Python 3.10 or later:
 pwsh -File construir.ps1
 ```
 
-It downloads Vehicle Workshop 0.1.7, applies `motor/texturas.patch` (lighter textures), `motor/niveles.patch` (no missing body in the distance) and `motor/ventanillas.patch` (lowered windows stay inside the door), compiles it and leaves the program in `obra/dist/MooConvert.exe`.
+It downloads Vehicle Workshop 0.1.7, applies `motor/texturas.patch` (lighter textures), `motor/niveles.patch` (no missing body in the distance), `motor/ventanillas.patch` (lowered windows stay inside the door) and `motor/lejos.patch` (lighter from afar), compiles it and leaves the program in `obra/dist/MooConvert.exe`.
 
 | File | What it is |
 |---|---|

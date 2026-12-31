@@ -278,7 +278,7 @@ class Fila(QWidget):
             if self.caja_piezas:        # se cierra: ya no ensena lo que hay
                 return self.abre_piezas()
         self.b_piezas.setText(('− ' if self.caja_piezas else '+ ') + (t('una_pieza') if len(piezas) == 1 else t('piezas', n=len(piezas)))); self.b_piezas.setVisible(bool(piezas))
-        corte = c.get('texturas', 0); self.ver.setText(t('ver') + (f' (−{corte} %)' if corte else ''))
+        hecho = [f'−{c["texturas"]} %'] * bool(c.get('texturas')) + [t('lejos_fila')] * bool(c.get('lejos')); self.ver.setText(t('ver') + (f' ({", ".join(hecho)})' if hecho else ''))
         base = c['base'] or (c.get('base_usada') if c['estado'] == 'listo' else '')
         nombre = nucleo.BASES.get(base, base) if base else t('auto')
         self.base.setText(QFontMetrics(self.base.font()).elidedText(nombre, Qt.TextElideMode.ElideRight, 200)); self.base.setToolTip(nombre)
@@ -519,21 +519,21 @@ class Ventana(QWidget):
         d.caja.addWidget(busca); d.caja.addSpacing(6); d.caja.addWidget(caja); busca.setFocus(); d.open()
 
     def ve_coche(self, n):
-        """El coche dibujado, y cuanto se aligeran sus texturas."""
+        """El coche dibujado, cuanto se aligeran sus texturas y si se aligera de lejos."""
         if self.ocupado:
             return
         g = self.garaje; d = Dialogo(self, g.coches[n]['nombre'], t('ver_sub')); foto, texto = Imagen(), etiqueta('', 'gris', ajusta=True); texto.setMinimumHeight(36)
-        d.vista, d.corte, d.carpeta, d.abierto = nucleo.VISTAS[0], g.coches[n].get('texturas', 0), None, True; d.texturas, d.cual = [], 0
+        d.vista, d.corte, d.carpeta, d.abierto = nucleo.VISTAS[0], g.coches[n].get('texturas', 0), None, True; d.texturas, d.cual, d.lejos = [], 0, bool(g.coches[n].get('lejos'))
 
         def cierra(*_):
             d.abierto = False; d.deleteLater()
         d.finished.connect(cierra)
 
         def marca():
-            for grupo, puesto in ((d.vistas, d.vista), (d.cortes, d.corte)):
+            for grupo, puesto in ((d.vistas, d.vista), (d.cortes, d.corte), (d.lejanos, d.lejos)):
                 for clave, b in grupo.items():
                     b.setStyleSheet(f"color: {ROJO if clave == puesto else TINTA};")
-            for b in (*d.cortes.values(), d.este, d.todos):
+            for b in (*d.cortes.values(), *d.lejanos.values(), d.este, d.todos):
                 b.setEnabled(not self.ocupado)
             d.vistas['texturas'].setEnabled(bool(d.texturas)); en_texturas = d.vista == 'texturas'
             for b in (d.antes, d.despues):
@@ -572,15 +572,19 @@ class Ventana(QWidget):
         def corta(corte):
             d.corte = corte; texto.setText(t('dibujando')); self.trabaja(lambda: orden(corte), llega, 'vista'); marca()
 
+        def aleja(si):
+            d.lejos = si; texto.setText(t('lejos_sub')); marca()
+
         def usa(nombres):
             for k in nombres:
-                g.cambia(k, texturas=d.corte)
+                g.cambia(k, texturas=d.corte, lejos=d.lejos)
             d.accept(); self.dice(); self.lista()
         d.vistas = {v: boton(t('v_' + v), lambda v=v: mira(v)) for v in (*nucleo.VISTAS, 'texturas')}; d.antes, d.despues = boton('‹', lambda: pasa(-1)), boton('›', lambda: pasa(1)); pie = etiqueta('', 'mini'); pie.setMinimumHeight(16)
         d.cortes = {c: boton(f'−{c} %' if c else t('sin_tocar'), lambda c=c: corta(c)) for c in nucleo.CORTES}
+        d.lejanos = {x: boton(t('lejos_ligero' if x else 'sin_tocar'), lambda x=x: aleja(x)) for x in (False, True)}
         d.este, d.todos = boton(t('usar_este'), lambda: usa([n]), 'fuerte'), boton(t('usar_todos'), lambda: usa(list(g.coches)))
         d.caja.addWidget(foto); d.caja.addSpacing(6); d.caja.addLayout(fila(None, d.antes, pie, d.despues, None, hueco=14)); d.caja.addSpacing(4); d.caja.addLayout(fila(None, *d.vistas.values(), None, hueco=30)); d.caja.addSpacing(14); d.caja.addWidget(linea()); d.caja.addSpacing(14)
-        d.caja.addLayout(fila(etiqueta(t('optimizar'), tam=15, peso=500), *d.cortes.values(), None, hueco=26)); d.caja.addSpacing(6); d.caja.addWidget(texto); d.caja.addSpacing(12)
+        d.caja.addLayout(fila(etiqueta(t('optimizar'), tam=15, peso=500), *d.cortes.values(), None, etiqueta(t('lejos'), tam=15, peso=500), *d.lejanos.values(), hueco=22)); d.caja.addSpacing(6); d.caja.addWidget(texto); d.caja.addSpacing(12)
         d.caja.addLayout(fila(None, boton(t('cancelar'), d.reject), d.todos, d.este, hueco=26)); d.caja.setSizeConstraint(QVBoxLayout.SizeConstraint.SetFixedSize); d.open(); corta(d.corte)
 
     def elige_coches(self, despues=None):
